@@ -10,8 +10,8 @@ frames:
   # NOKOV positions are already global coordinates.  Publish the millimeter-to-
   # meter result directly in world instead of depending on unrelated IMU TF links.
   input_frame_override: world
-  use_tf_transform: true
-  # Keep TF lookup non-blocking; a missing transform is retried next render tick.
+  use_tf_transform: false
+  # Retained for schema compatibility; unused while TF transformation is disabled.
   transform_timeout_sec: 0.0
 
 render:

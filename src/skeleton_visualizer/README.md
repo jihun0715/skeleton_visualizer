@@ -343,6 +343,10 @@ runtime YAML 안의 상대 bag path는 해당 YAML이 있는 디렉터리를 기
 곧바로 RViz marker를 생성합니다. 다른 좌표계의 pose를 연결할 때만 실제 기준
 frame에 맞춰 이 값을 변경하십시오.
 
+기본 `body0_dynamic` 및 `body0_static` 프로파일은 `target_frame: world`,
+`input_frame_override: world`, `use_tf_transform: false`를 한 세트로 사용합니다.
+bag pose가 이미 `world` 좌표이므로 스켈레톤 생성에 TF 변환을 개입시키지 않습니다.
+
 TF frame 이름은 leading slash와 공백이 없는 상대 frame 이름이어야 합니다. 예를 들어 `world`는 유효하지만 `/world`는 config validation에서 거부됩니다.
 
 #### render
