@@ -37,6 +37,7 @@ class TimePolicy:
         stale_timeout_sec: float,
         clock_start_timeout_sec: float = 5.0,
     ) -> None:
+        """Create a clock policy with validated positive timeout windows."""
         try:
             self.mode = mode if isinstance(mode, RuntimeMode) else RuntimeMode(mode)
         except ValueError as exc:

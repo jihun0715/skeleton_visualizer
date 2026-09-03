@@ -9,7 +9,8 @@ frames:
   target_frame: world
   input_frame_override: ""
   use_tf_transform: true
-  transform_timeout_sec: 0.02
+  # Keep TF lookup non-blocking; a missing transform is retried next render tick.
+  transform_timeout_sec: 0.0
 
 render:
   publish_rate_hz: 30.0

@@ -18,6 +18,7 @@ class PoseCache:
     """Hold at most one raw message per configured source."""
 
     def __init__(self) -> None:
+        """Initialize an empty cache in epoch zero."""
         self._samples: Dict[str, CachedPose] = {}
         self._epoch = 0
 
@@ -71,4 +72,5 @@ class PoseCache:
         return self._epoch
 
     def __len__(self) -> int:
+        """Return the number of sources currently cached."""
         return len(self._samples)

@@ -39,6 +39,7 @@ class ConfigError(ValueError):
     """A configuration error with a stable source and dotted key path."""
 
     def __init__(self, source: Path, key: str, message: str) -> None:
+        """Build a path-aware error suitable for command-line diagnostics."""
         self.source = Path(source)
         self.key = key
         self.message = message
@@ -49,6 +50,7 @@ class _Reader:
     """Typed, path-aware access to one configuration document."""
 
     def __init__(self, source: Path) -> None:
+        """Remember the configuration file used in validation errors."""
         self.source = Path(source)
 
     def error(self, key: str, message: str) -> ConfigError:
@@ -94,11 +96,20 @@ class _Reader:
             raise self.error(key, 'must be a boolean')
         return value
 
-    def integer(self, value: Any, key: str, *, minimum: int = 0) -> int:
+    def integer(
+        self,
+        value: Any,
+        key: str,
+        *,
+        minimum: int = 0,
+        maximum: Optional[int] = None,
+    ) -> int:
         if type(value) is not int:
             raise self.error(key, 'must be an integer')
         if value < minimum:
             raise self.error(key, f'must be at least {minimum}')
+        if maximum is not None and value > maximum:
+            raise self.error(key, f'must be at most {maximum}')
         return value
 
     def number(
@@ -107,6 +118,7 @@ class _Reader:
         key: str,
         *,
         minimum: Optional[float] = None,
+        maximum: Optional[float] = None,
         strictly_positive: bool = False,
     ) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -118,6 +130,8 @@ class _Reader:
             raise self.error(key, 'must be greater than zero')
         if minimum is not None and converted < minimum:
             raise self.error(key, f'must be at least {minimum}')
+        if maximum is not None and converted > maximum:
+            raise self.error(key, f'must be at most {maximum}')
         return converted
 
     def enum(self, value: Any, key: str, enum_type: Type[EnumType]) -> EnumType:
@@ -237,17 +251,23 @@ def _parse_frames(reader: _Reader, value: Any) -> FrameConfig:
             f'{key}.input_frame_override',
             'must be a relative TF frame name without whitespace or a leading slash',
         )
+    transform_timeout = reader.number(
+        mapping['transform_timeout_sec'],
+        f'{key}.transform_timeout_sec',
+        minimum=0.0,
+    )
+    if transform_timeout != 0.0:
+        raise reader.error(
+            f'{key}.transform_timeout_sec',
+            'must be 0.0 for non-blocking lookup in the single-threaded node',
+        )
     return FrameConfig(
         target_frame=reader.frame(mapping['target_frame'], f'{key}.target_frame'),
         input_frame_override=override or None,
         use_tf_transform=reader.boolean(
             mapping['use_tf_transform'], f'{key}.use_tf_transform'
         ),
-        transform_timeout_sec=reader.number(
-            mapping['transform_timeout_sec'],
-            f'{key}.transform_timeout_sec',
-            minimum=0.0,
-        ),
+        transform_timeout_sec=transform_timeout,
     )
 
 
@@ -270,17 +290,22 @@ def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
     reader.keys(mapping, key, fields, fields)
     return RenderConfig(
         publish_rate_hz=reader.number(
-            mapping['publish_rate_hz'], f'{key}.publish_rate_hz', strictly_positive=True
+            mapping['publish_rate_hz'],
+            f'{key}.publish_rate_hz',
+            strictly_positive=True,
+            maximum=240.0,
         ),
         stale_timeout_sec=reader.number(
             mapping['stale_timeout_sec'],
             f'{key}.stale_timeout_sec',
             strictly_positive=True,
+            maximum=3600.0,
         ),
         max_endpoint_skew_sec=reader.number(
             mapping['max_endpoint_skew_sec'],
             f'{key}.max_endpoint_skew_sec',
             minimum=0.0,
+            maximum=60.0,
         ),
         zero_stamp_policy=reader.enum(
             mapping['zero_stamp_policy'],
@@ -295,14 +320,19 @@ def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
             mapping['node_diameter_m'],
             f'{key}.node_diameter_m',
             strictly_positive=True,
+            maximum=10.0,
         ),
         bone_width_m=reader.number(
-            mapping['bone_width_m'], f'{key}.bone_width_m', strictly_positive=True
+            mapping['bone_width_m'],
+            f'{key}.bone_width_m',
+            strictly_positive=True,
+            maximum=10.0,
         ),
         marker_lifetime_sec=reader.number(
             mapping['marker_lifetime_sec'],
             f'{key}.marker_lifetime_sec',
             strictly_positive=True,
+            maximum=3600.0,
         ),
     )
 
@@ -318,7 +348,9 @@ def _parse_qos(reader: _Reader, value: Any) -> QosConfig:
         ),
         durability=reader.enum(mapping['durability'], f'{key}.durability', Durability),
         history=reader.enum(mapping['history'], f'{key}.history', History),
-        depth=reader.integer(mapping['depth'], f'{key}.depth', minimum=1),
+        depth=reader.integer(
+            mapping['depth'], f'{key}.depth', minimum=1, maximum=100_000
+        ),
     )
 
 
@@ -420,6 +452,7 @@ def parse_runtime_config(data: Any, source: Path) -> RuntimeConfig:
             root['clock_start_timeout_sec'],
             '$.clock_start_timeout_sec',
             strictly_positive=True,
+            maximum=3600.0,
         )
     else:
         clock_timeout = 5.0
@@ -466,7 +499,12 @@ def _parse_bag(reader: _Reader, value: Any) -> BagConfig:
     return BagConfig(
         play_from_launch=play_from_launch,
         path=path,
-        rate=reader.number(mapping.get('rate', 1.0), f'{key}.rate', strictly_positive=True),
+        rate=reader.number(
+            mapping.get('rate', 1.0),
+            f'{key}.rate',
+            strictly_positive=True,
+            maximum=100.0,
+        ),
         loop=reader.boolean(mapping.get('loop', False), f'{key}.loop'),
         start_paused=reader.boolean(
             mapping.get('start_paused', False), f'{key}.start_paused'
