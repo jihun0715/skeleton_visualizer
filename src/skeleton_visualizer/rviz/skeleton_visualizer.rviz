@@ -62,7 +62,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 4
+      Distance: 12
       Focal Point:
         X: 0
         Y: 0

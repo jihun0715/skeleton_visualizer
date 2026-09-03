@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
 import sys
 from typing import Dict, Optional
 
@@ -94,8 +93,20 @@ class SkeletonVisualizerNode(Node):
         self._create_tf_pipeline()
 
         self._input_qos = self._input_qos_profile()
-        self._pose_subscriptions = {}
-        self._replace_pose_subscriptions(self._cache.epoch)
+        # Keep subscriptions alive for the complete process lifetime. Recreating
+        # all subscriptions on the first /clock sample or on every bag rewind
+        # introduces a DDS discovery gap and can drop an entire short capture.
+        self._pose_subscriptions = {
+            source.id: self.create_subscription(
+                PoseStamped,
+                source.topic,
+                lambda message, source_id=source.id: self._on_pose(
+                    message, source_id=source_id
+                ),
+                self._input_qos,
+            )
+            for source in self._graph.active_sources
+        }
         self._clock_subscription = None
         if self._runtime.mode is RuntimeMode.BAG:
             self._clock_subscription = self.create_subscription(
@@ -160,29 +171,11 @@ class SkeletonVisualizerNode(Node):
             unregister()
         self._create_tf_pipeline()
 
-    def _replace_pose_subscriptions(self, epoch: int) -> None:
-        for subscription in self._pose_subscriptions.values():
-            self.destroy_subscription(subscription)
-        self._pose_subscriptions = {
-            source.id: self.create_subscription(
-                PoseStamped,
-                source.topic,
-                partial(
-                    self._on_pose,
-                    source_id=source.id,
-                    callback_epoch=epoch,
-                ),
-                self._input_qos,
-            )
-            for source in self._graph.active_sources
-        }
-
     def _on_pose(
         self,
         message: PoseStamped,
         *,
         source_id: str,
-        callback_epoch: int,
     ) -> None:
         now_steady_ns = self._steady_clock.now().nanoseconds
         if self._runtime.mode is RuntimeMode.BAG:
@@ -194,7 +187,6 @@ class SkeletonVisualizerNode(Node):
             message,
             now_steady_ns,
             receive_ros_ns,
-            epoch=callback_epoch,
         )
 
     def _on_clock(self, message: ClockMessage) -> None:
@@ -208,7 +200,6 @@ class SkeletonVisualizerNode(Node):
 
         self._cache.begin_epoch(observation.epoch)
         self._reset_tf_pipeline()
-        self._replace_pose_subscriptions(observation.epoch)
         self._marker_publisher.publish(
             self._lifecycle.reset_message(Time(nanoseconds=clock_ns).to_msg())
         )
