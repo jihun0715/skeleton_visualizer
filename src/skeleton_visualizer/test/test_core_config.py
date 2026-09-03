@@ -143,6 +143,22 @@ class GraphConfigTest(unittest.TestCase):
             parse_graph_config(data, SOURCE)
         self.assertEqual(caught.exception.key, '$.render.publish_rate_hz')
 
+    def test_unsafe_render_rate_is_rejected(self) -> None:
+        data = graph_data()
+        data['render']['publish_rate_hz'] = 1_000_000.0
+        with self.assertRaises(ConfigError) as caught:
+            parse_graph_config(data, SOURCE)
+        self.assertEqual(caught.exception.key, '$.render.publish_rate_hz')
+        self.assertIn('at most', str(caught.exception))
+
+    def test_blocking_tf_timeout_is_rejected(self) -> None:
+        data = graph_data()
+        data['frames']['transform_timeout_sec'] = 0.01
+        with self.assertRaises(ConfigError) as caught:
+            parse_graph_config(data, SOURCE)
+        self.assertEqual(caught.exception.key, '$.frames.transform_timeout_sec')
+        self.assertIn('non-blocking', str(caught.exception))
+
 
 class RuntimeConfigTest(unittest.TestCase):
     def test_live_launcher_configuration(self) -> None:
