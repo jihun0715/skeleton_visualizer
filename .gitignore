@@ -1,0 +1,22 @@
+# ROS 2 / colcon
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Bags and captures
+*.bag
+*.db3
+*.mcap
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+
