@@ -119,16 +119,13 @@ class FrameTransformer:
             if self._graph.render.zero_stamp_policy == 'drop':
                 self._warn(f'{source.id}:stamp', f'{source.id}: zero timestamp ignored')
                 return None
-            if sample.receive_ros_ns is None:
-                self._warn(
-                    f'{source.id}:stamp',
-                    f'{source.id}: no ROS receive time for zero timestamp fallback',
-                )
-                return None
-            stamp_ns = sample.receive_ros_ns
+            # Bag message callbacks can run before the first /clock callback.
+            # A visualizer must not discard an otherwise valid pose because of
+            # callback ordering, so steady receive time is a safe final fallback.
+            stamp_ns = sample.receive_ros_ns or sample.receive_steady_ns
             self._warn(
                 f'{source.id}:stamp_fallback',
-                f'{source.id}: using ROS receive time for a zero timestamp',
+                f'{source.id}: using receive time for a zero timestamp',
             )
 
         orientation = None

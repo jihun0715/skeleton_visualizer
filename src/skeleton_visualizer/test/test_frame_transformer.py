@@ -212,6 +212,23 @@ class FrameTransformerTest(unittest.TestCase):
         self.assertIsNone(result)
         self.assertTrue(any(key.endswith(':stamp') for key, _ in warnings))
 
+    def test_zero_stamp_before_first_bag_clock_uses_steady_receive_time(self) -> None:
+        graph = make_graph(input_frame_override='world')
+        message = make_pose(frame_id='imu_n_link', stamp_sec=0, stamp_nanosec=0)
+        sample = CachedPose(
+            message=message,
+            receive_steady_ns=20_000_000_000,
+            receive_ros_ns=None,
+            epoch=0,
+        )
+
+        result = FrameTransformer(graph, FailingBuffer()).resolve(
+            graph.sources[0], sample
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.effective_stamp_ns, 20_000_000_000)
+
     def test_non_finite_tf_translation_is_rejected(self) -> None:
         graph = make_graph()
         message = make_pose(frame_id='mocap_origin')

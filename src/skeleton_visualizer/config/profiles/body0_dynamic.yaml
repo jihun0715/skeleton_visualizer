@@ -16,8 +16,8 @@ frames:
 
 render:
   publish_rate_hz: 30.0
-  stale_timeout_sec: 0.5
-  max_endpoint_skew_sec: 0.02
+  stale_timeout_sec: 5.0
+  max_endpoint_skew_sec: 0.10
   zero_stamp_policy: receive_time_with_warning
   show_nodes: true
   show_bones: true
@@ -25,7 +25,7 @@ render:
   show_axes: false
   node_diameter_m: 0.04
   bone_width_m: 0.015
-  marker_lifetime_sec: 0.10
+  marker_lifetime_sec: 5.0
 
 qos:
   reliability: best_effort

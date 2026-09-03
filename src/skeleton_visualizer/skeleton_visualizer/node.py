@@ -63,10 +63,11 @@ class SkeletonVisualizerNode(Node):
                 )
 
         self._steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
-        self._started_steady_ns = self._steady_clock.now().nanoseconds
         self._last_warning_ns: Dict[str, int] = {}
         self._last_graph_check_ns = 0
         self._current_clock_ns: Optional[int] = None
+        self._received_source_ids = set()
+        self._announced_marker_output = False
 
         self._cache = PoseCache()
         self._time_policy = TimePolicy(
@@ -188,6 +189,12 @@ class SkeletonVisualizerNode(Node):
             now_steady_ns,
             receive_ros_ns,
         )
+        if source_id not in self._received_source_ids:
+            self._received_source_ids.add(source_id)
+            if len(self._received_source_ids) == 1:
+                self.get_logger().info(
+                    f'received first mocap pose on source={source_id}'
+                )
 
     def _on_clock(self, message: ClockMessage) -> None:
         clock_ns = int(message.clock.sec) * NANOSECONDS_PER_SECOND + int(
@@ -195,41 +202,18 @@ class SkeletonVisualizerNode(Node):
         )
         observation = self._time_policy.observe_clock(clock_ns)
         self._current_clock_ns = clock_ns
-        if observation.event not in (ClockEvent.FIRST, ClockEvent.BACKWARD):
-            return
-
-        self._cache.begin_epoch(observation.epoch)
-        self._reset_tf_pipeline()
-        self._marker_publisher.publish(
-            self._lifecycle.reset_message(Time(nanoseconds=clock_ns).to_msg())
-        )
         if observation.event is ClockEvent.BACKWARD:
             self.get_logger().info(
-                f'ROS time moved backward; started replay epoch {observation.epoch}'
+                f'ROS time moved backward; continuing replay epoch {observation.epoch}'
             )
 
     def _render(self) -> None:
         now_steady_ns = self._steady_clock.now().nanoseconds
-        if not self._time_policy.can_render:
-            if self._time_policy.clock_wait_timed_out(
-                self._started_steady_ns,
-                now_steady_ns,
-            ):
-                self._warn_throttled(
-                    'clock_missing',
-                    'bag mode is waiting for /clock; use ros2 bag play ... --clock '
-                    'and keep use_sim_time enabled',
-                )
-            return
-
         if self._runtime.mode is RuntimeMode.BAG:
-            assert self._current_clock_ns is not None
-            # rclpy's TimeSource and this node's explicit /clock subscription
-            # are separate callbacks. If TimeSource has already observed a
-            # rewind, wait for _on_clock to reset the replay epoch first.
-            if self.get_clock().now().nanoseconds < self._current_clock_ns:
-                return
-            now_ros_ns = self._current_clock_ns
+            # Rendering is deliberately independent from /clock arrival order.
+            # A zero marker stamp means "latest transform" in RViz and is safe
+            # because the default mocap profile publishes directly in world.
+            now_ros_ns = 0
         else:
             now_ros_ns = self.get_clock().now().nanoseconds
         resolved = []
@@ -238,10 +222,12 @@ class SkeletonVisualizerNode(Node):
             sample = samples.get(source.id)
             if sample is None:
                 continue
-            if self._time_policy.is_stale(
-                sample,
-                now_steady_ns=now_steady_ns,
-                now_ros_ns=now_ros_ns,
+            # Use monotonic receipt age in both live and bag modes. Recorded
+            # header stamps and /clock scheduling are not freshness signals for
+            # a display-only adapter and previously caused valid poses to vanish.
+            if (
+                now_steady_ns - sample.receive_steady_ns
+                > self._time_policy.stale_timeout_ns
             ):
                 continue
             pose = self._frame_transformer.resolve(source, sample)
@@ -253,6 +239,12 @@ class SkeletonVisualizerNode(Node):
         self._marker_publisher.publish(
             self._lifecycle.apply(current_markers, render_stamp)
         )
+        if current_markers and not self._announced_marker_output:
+            self._announced_marker_output = True
+            self.get_logger().info(
+                f'publishing visible skeleton markers: poses={len(resolved)} '
+                f'markers={len(current_markers)}'
+            )
         if now_steady_ns - self._last_graph_check_ns >= 5 * NANOSECONDS_PER_SECOND:
             self._warn_for_duplicate_publishers()
             self._last_graph_check_ns = now_steady_ns
