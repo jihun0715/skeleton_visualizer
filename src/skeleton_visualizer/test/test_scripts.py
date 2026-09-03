@@ -48,6 +48,7 @@ class ScriptTestCase(unittest.TestCase):
         install_directory = self.workspace / "install"
         install_directory.mkdir()
         (install_directory / "setup.bash").write_text(
+            "if [[ -n \"${COLCON_TRACE}\" ]]; then :; fi\n"
             "export SKELETON_TEST_OVERLAY_SOURCED=1\n",
             encoding="utf-8",
         )

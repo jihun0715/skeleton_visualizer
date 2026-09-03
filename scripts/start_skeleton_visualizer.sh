@@ -178,8 +178,13 @@ if [[ -n "${bag_path}" ]]; then
   bag_path="$(resolve_existing_path "${bag_path}" "bag path")"
 fi
 
+# Generated colcon setup files may read optional variables such as
+# COLCON_TRACE without a default value. Source the overlay with nounset
+# disabled, then restore this script's strict mode.
+set +u
 # shellcheck disable=SC1090
 source "${SETUP_FILE}"
+set -u
 
 if ! command -v ros2 >/dev/null 2>&1; then
   fail "ros2 was not found after sourcing ${SETUP_FILE}"
