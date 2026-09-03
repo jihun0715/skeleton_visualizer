@@ -1,0 +1,15 @@
+schema_version: 1
+mode: live
+
+# Live input uses the system clock. The launch file forwards this parameter to
+# both the visualizer and RViz.
+use_sim_time: false
+
+# This identity bridge makes `mocap_origin` resolvable from RViz's `world`
+# fixed frame. It does not perform millimetre-to-metre conversion or calibration.
+static_transform:
+  provider: launcher
+  parent_frame: world
+  child_frame: mocap_origin
+  translation_m: [0.0, 0.0, 0.0]
+  rotation_rpy_rad: [0.0, 0.0, 0.0]

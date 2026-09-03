@@ -1,0 +1,24 @@
+schema_version: 1
+mode: bag
+
+# Bag replay uses `/clock`; the visualizer waits for the first clock sample.
+use_sim_time: true
+clock_start_timeout_sec: 5.0
+
+# Safe default: the package does not start an unspecified bag. Set an absolute
+# path and play_from_launch=true only when launch should own `ros2 bag play`.
+bag:
+  play_from_launch: false
+  path: ""
+  rate: 1.0
+  loop: false
+  start_paused: false
+
+# Change this provider to `bag` or `external` if that exact process already
+# supplies world -> mocap_origin; there must be only one authority for the edge.
+static_transform:
+  provider: launcher
+  parent_frame: world
+  child_frame: mocap_origin
+  translation_m: [0.0, 0.0, 0.0]
+  rotation_rpy_rad: [0.0, 0.0, 0.0]

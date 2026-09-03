@@ -1,0 +1,120 @@
+schema_version: 1
+profile_name: body0_dynamic
+
+# XINGYING currently publishes position values in millimetres. The visualizer
+# converts only marker positions to metres; it leaves the source messages intact.
+input_position_unit: millimeter
+
+frames:
+  target_frame: world
+  input_frame_override: ""
+  use_tf_transform: true
+  transform_timeout_sec: 0.02
+
+render:
+  publish_rate_hz: 30.0
+  stale_timeout_sec: 0.5
+  max_endpoint_skew_sec: 0.02
+  zero_stamp_policy: receive_time_with_warning
+  show_nodes: true
+  show_bones: true
+  show_labels: true
+  show_axes: false
+  node_diameter_m: 0.04
+  bone_width_m: 0.015
+  marker_lifetime_sec: 0.10
+
+qos:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+# IDs and roles are explicit: topic text is never parsed to infer anatomy.
+sources:
+  # Torso, pelvis, and head.
+  - {id: pelvis, topic: /Body0_dynamic_Pelvis/pose, label: Pelvis, role: segment, enabled: true}
+  - {id: trunk, topic: /Body0_dynamic_Trunk/pose, label: Trunk, role: segment, enabled: true}
+  - {id: head_neck, topic: /Body0_dynamic_Head/Neck/pose, label: Head/Neck, role: joint, enabled: true}
+  - {id: front_head, topic: /Body0_dynamic_FrontHead/pose, label: FrontHead, role: landmark, enabled: true}
+  - {id: rear_head, topic: /Body0_dynamic_RearHead/pose, label: RearHead, role: landmark, enabled: true}
+  - {id: top_head, topic: /Body0_dynamic_TopHead/pose, label: TopHead, role: landmark, enabled: true}
+  - {id: l_asis, topic: /Body0_dynamic_LASIS/pose, label: LASIS, role: landmark, enabled: true}
+  - {id: r_asis, topic: /Body0_dynamic_RASIS/pose, label: RASIS, role: landmark, enabled: true}
+  - {id: v_sacral, topic: /Body0_dynamic_VSacral/pose, label: VSacral, role: landmark, enabled: true}
+
+  # Left and right arms.
+  - {id: l_shoulder, topic: /Body0_dynamic_LShoulder/pose, label: LShoulder, role: joint, enabled: true}
+  - {id: l_upper_arm, topic: /Body0_dynamic_LUpperArm/pose, label: LUpperArm, role: segment, enabled: true}
+  - {id: l_elbow, topic: /Body0_dynamic_LElbow/pose, label: LElbow, role: joint, enabled: true}
+  - {id: l_forearm, topic: /Body0_dynamic_LForearm/pose, label: LForearm, role: segment, enabled: true}
+  - {id: l_wrist, topic: /Body0_dynamic_LWrist/pose, label: LWrist, role: joint, enabled: true}
+  - {id: l_hand, topic: /Body0_dynamic_LHand/pose, label: LHand, role: segment, enabled: true}
+  - {id: r_shoulder, topic: /Body0_dynamic_RShoulder/pose, label: RShoulder, role: joint, enabled: true}
+  - {id: r_upper_arm, topic: /Body0_dynamic_RUpperArm/pose, label: RUpperArm, role: segment, enabled: true}
+  - {id: r_elbow, topic: /Body0_dynamic_RElbow/pose, label: RElbow, role: joint, enabled: true}
+  - {id: r_forearm, topic: /Body0_dynamic_RForearm/pose, label: RForearm, role: segment, enabled: true}
+  - {id: r_wrist, topic: /Body0_dynamic_RWrist/pose, label: RWrist, role: joint, enabled: true}
+  - {id: r_hand, topic: /Body0_dynamic_RHand/pose, label: RHand, role: segment, enabled: true}
+
+  # Left and right legs.
+  - {id: l_thigh, topic: /Body0_dynamic_LThigh/pose, label: LThigh, role: segment, enabled: true}
+  - {id: l_knee, topic: /Body0_dynamic_LKnee/pose, label: LKnee, role: joint, enabled: true}
+  - {id: l_shank, topic: /Body0_dynamic_LShank/pose, label: LShank, role: segment, enabled: true}
+  - {id: l_ankle, topic: /Body0_dynamic_LAnkle/pose, label: LAnkle, role: joint, enabled: true}
+  - {id: l_foot, topic: /Body0_dynamic_LFoot/pose, label: LFoot, role: segment, enabled: true}
+  - {id: l_toe, topic: /Body0_dynamic_LToe/pose, label: LToe, role: landmark, enabled: true}
+  - {id: l_heel, topic: /Body0_dynamic_LHeel/pose, label: LHeel, role: landmark, enabled: true}
+  - {id: r_thigh, topic: /Body0_dynamic_RThigh/pose, label: RThigh, role: segment, enabled: true}
+  - {id: r_knee, topic: /Body0_dynamic_RKnee/pose, label: RKnee, role: joint, enabled: true}
+  - {id: r_shank, topic: /Body0_dynamic_RShank/pose, label: RShank, role: segment, enabled: true}
+  - {id: r_ankle, topic: /Body0_dynamic_RAnkle/pose, label: RAnkle, role: joint, enabled: true}
+  - {id: r_foot, topic: /Body0_dynamic_RFoot/pose, label: RFoot, role: segment, enabled: true}
+  - {id: r_toe, topic: /Body0_dynamic_RToe/pose, label: RToe, role: landmark, enabled: true}
+  - {id: r_heel, topic: /Body0_dynamic_RHeel/pose, label: RHeel, role: landmark, enabled: true}
+
+  # Published by the mocap system, but their anatomical meaning is not yet
+  # established. Keep them configurable without drawing misleading bones.
+  - {id: pelvis_wrt_lab, topic: /Body0_dynamic_PelvisWRTLab/pose, label: PelvisWRTLab, role: helper, enabled: false}
+  - {id: trunk_wrt_lab, topic: /Body0_dynamic_TrunkWRTLab/pose, label: TrunkWRTLab, role: helper, enabled: false}
+  - {id: r_offset, topic: /Body0_dynamic_ROffset/pose, label: ROffset, role: helper, enabled: false}
+
+# Visualization-first graph. Confirm anatomical correctness against live motion
+# before using these connections for any measurement or ground truth.
+edges:
+  - [pelvis, trunk]
+  - [trunk, head_neck]
+  - [head_neck, front_head]
+  - [head_neck, rear_head]
+  - [head_neck, top_head]
+  - [pelvis, l_asis]
+  - [pelvis, r_asis]
+  - [pelvis, v_sacral]
+
+  - [trunk, l_shoulder]
+  - [l_shoulder, l_upper_arm]
+  - [l_upper_arm, l_elbow]
+  - [l_elbow, l_forearm]
+  - [l_forearm, l_wrist]
+  - [l_wrist, l_hand]
+  - [trunk, r_shoulder]
+  - [r_shoulder, r_upper_arm]
+  - [r_upper_arm, r_elbow]
+  - [r_elbow, r_forearm]
+  - [r_forearm, r_wrist]
+  - [r_wrist, r_hand]
+
+  - [pelvis, l_thigh]
+  - [l_thigh, l_knee]
+  - [l_knee, l_shank]
+  - [l_shank, l_ankle]
+  - [l_ankle, l_foot]
+  - [l_foot, l_toe]
+  - [l_foot, l_heel]
+  - [pelvis, r_thigh]
+  - [r_thigh, r_knee]
+  - [r_knee, r_shank]
+  - [r_shank, r_ankle]
+  - [r_ankle, r_foot]
+  - [r_foot, r_toe]
+  - [r_foot, r_heel]

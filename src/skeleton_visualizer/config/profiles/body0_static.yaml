@@ -1,0 +1,127 @@
+schema_version: 1
+profile_name: body0_static
+
+# `static` is the NOKOV profile name; these are PoseStamped topics, not
+# `/tf_static`. Position values are currently configured as millimetres.
+input_position_unit: millimeter
+
+frames:
+  target_frame: world
+  input_frame_override: ""
+  use_tf_transform: true
+  transform_timeout_sec: 0.02
+
+render:
+  publish_rate_hz: 30.0
+  stale_timeout_sec: 0.5
+  max_endpoint_skew_sec: 0.02
+  zero_stamp_policy: receive_time_with_warning
+  show_nodes: true
+  show_bones: true
+  show_labels: true
+  show_axes: false
+  node_diameter_m: 0.04
+  bone_width_m: 0.015
+  marker_lifetime_sec: 0.10
+
+qos:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+sources:
+  # Torso, pelvis, and head.
+  - {id: pelvis, topic: /Body0_static_Pelvis/pose, label: Pelvis, role: segment, enabled: true}
+  - {id: trunk, topic: /Body0_static_Trunk/pose, label: Trunk, role: segment, enabled: true}
+  - {id: head_neck, topic: /Body0_static_Head/Neck/pose, label: Head/Neck, role: joint, enabled: true}
+  - {id: front_head, topic: /Body0_static_FrontHead/pose, label: FrontHead, role: landmark, enabled: true}
+  - {id: rear_head, topic: /Body0_static_RearHead/pose, label: RearHead, role: landmark, enabled: true}
+  - {id: top_head, topic: /Body0_static_TopHead/pose, label: TopHead, role: landmark, enabled: true}
+  - {id: l_asis, topic: /Body0_static_LASIS/pose, label: LASIS, role: landmark, enabled: true}
+  - {id: r_asis, topic: /Body0_static_RASIS/pose, label: RASIS, role: landmark, enabled: true}
+  - {id: v_sacral, topic: /Body0_static_VSacral/pose, label: VSacral, role: landmark, enabled: true}
+
+  # Left and right arms.
+  - {id: l_shoulder, topic: /Body0_static_LShoulder/pose, label: LShoulder, role: joint, enabled: true}
+  - {id: l_upper_arm, topic: /Body0_static_LUpperArm/pose, label: LUpperArm, role: segment, enabled: true}
+  - {id: l_elbow, topic: /Body0_static_LElbow/pose, label: LElbow, role: joint, enabled: true}
+  - {id: l_forearm, topic: /Body0_static_LForearm/pose, label: LForearm, role: segment, enabled: true}
+  - {id: l_wrist, topic: /Body0_static_LWrist/pose, label: LWrist, role: joint, enabled: true}
+  - {id: l_hand, topic: /Body0_static_LHand/pose, label: LHand, role: segment, enabled: true}
+  - {id: r_shoulder, topic: /Body0_static_RShoulder/pose, label: RShoulder, role: joint, enabled: true}
+  - {id: r_upper_arm, topic: /Body0_static_RUpperArm/pose, label: RUpperArm, role: segment, enabled: true}
+  - {id: r_elbow, topic: /Body0_static_RElbow/pose, label: RElbow, role: joint, enabled: true}
+  - {id: r_forearm, topic: /Body0_static_RForearm/pose, label: RForearm, role: segment, enabled: true}
+  - {id: r_wrist, topic: /Body0_static_RWrist/pose, label: RWrist, role: joint, enabled: true}
+  - {id: r_hand, topic: /Body0_static_RHand/pose, label: RHand, role: segment, enabled: true}
+
+  # Left and right legs. Medial knee and ankle landmarks exist only in this profile.
+  - {id: l_thigh, topic: /Body0_static_LThigh/pose, label: LThigh, role: segment, enabled: true}
+  - {id: l_knee, topic: /Body0_static_LKnee/pose, label: LKnee, role: joint, enabled: true}
+  - {id: l_knee_medial, topic: /Body0_static_LKneeMedial/pose, label: LKneeMedial, role: landmark, enabled: true}
+  - {id: l_shank, topic: /Body0_static_LShank/pose, label: LShank, role: segment, enabled: true}
+  - {id: l_ankle, topic: /Body0_static_LAnkle/pose, label: LAnkle, role: joint, enabled: true}
+  - {id: l_ankle_medial, topic: /Body0_static_LAnkleMedial/pose, label: LAnkleMedial, role: landmark, enabled: true}
+  - {id: l_foot, topic: /Body0_static_LFoot/pose, label: LFoot, role: segment, enabled: true}
+  - {id: l_toe, topic: /Body0_static_LToe/pose, label: LToe, role: landmark, enabled: true}
+  - {id: l_heel, topic: /Body0_static_LHeel/pose, label: LHeel, role: landmark, enabled: true}
+  - {id: r_thigh, topic: /Body0_static_RThigh/pose, label: RThigh, role: segment, enabled: true}
+  - {id: r_knee, topic: /Body0_static_RKnee/pose, label: RKnee, role: joint, enabled: true}
+  - {id: r_knee_medial, topic: /Body0_static_RKneeMedial/pose, label: RKneeMedial, role: landmark, enabled: true}
+  - {id: r_shank, topic: /Body0_static_RShank/pose, label: RShank, role: segment, enabled: true}
+  - {id: r_ankle, topic: /Body0_static_RAnkle/pose, label: RAnkle, role: joint, enabled: true}
+  - {id: r_ankle_medial, topic: /Body0_static_RAnkleMedial/pose, label: RAnkleMedial, role: landmark, enabled: true}
+  - {id: r_foot, topic: /Body0_static_RFoot/pose, label: RFoot, role: segment, enabled: true}
+  - {id: r_toe, topic: /Body0_static_RToe/pose, label: RToe, role: landmark, enabled: true}
+  - {id: r_heel, topic: /Body0_static_RHeel/pose, label: RHeel, role: landmark, enabled: true}
+
+  # Retain unknown helper outputs in the contract, but disable them until their
+  # meaning and relationship to the lab frame are measured.
+  - {id: pelvis_wrt_lab, topic: /Body0_static_PelvisWRTLab/pose, label: PelvisWRTLab, role: helper, enabled: false}
+  - {id: trunk_wrt_lab, topic: /Body0_static_TrunkWRTLab/pose, label: TrunkWRTLab, role: helper, enabled: false}
+  - {id: r_offset, topic: /Body0_static_ROffset/pose, label: ROffset, role: helper, enabled: false}
+
+edges:
+  - [pelvis, trunk]
+  - [trunk, head_neck]
+  - [head_neck, front_head]
+  - [head_neck, rear_head]
+  - [head_neck, top_head]
+  - [pelvis, l_asis]
+  - [pelvis, r_asis]
+  - [pelvis, v_sacral]
+
+  - [trunk, l_shoulder]
+  - [l_shoulder, l_upper_arm]
+  - [l_upper_arm, l_elbow]
+  - [l_elbow, l_forearm]
+  - [l_forearm, l_wrist]
+  - [l_wrist, l_hand]
+  - [trunk, r_shoulder]
+  - [r_shoulder, r_upper_arm]
+  - [r_upper_arm, r_elbow]
+  - [r_elbow, r_forearm]
+  - [r_forearm, r_wrist]
+  - [r_wrist, r_hand]
+
+  - [pelvis, l_thigh]
+  - [l_thigh, l_knee]
+  - [l_knee, l_shank]
+  - [l_shank, l_ankle]
+  - [l_ankle, l_foot]
+  - [l_foot, l_toe]
+  - [l_foot, l_heel]
+  - [pelvis, r_thigh]
+  - [r_thigh, r_knee]
+  - [r_knee, r_shank]
+  - [r_shank, r_ankle]
+  - [r_ankle, r_foot]
+  - [r_foot, r_toe]
+  - [r_foot, r_heel]
+
+  # Calibration-only landmarks augment the 34-edge dynamic graph.
+  - [l_knee, l_knee_medial]
+  - [l_ankle, l_ankle_medial]
+  - [r_knee, r_knee_medial]
+  - [r_ankle, r_ankle_medial]
