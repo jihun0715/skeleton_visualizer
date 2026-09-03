@@ -11,7 +11,8 @@ bag:
   play_from_launch: false
   path: ""
   rate: 1.0
-  loop: false
+  # A visualization session must remain inspectable even for a short capture.
+  loop: true
   start_paused: false
 
 # Change this provider to `bag` or `external` if that exact process already

@@ -91,9 +91,16 @@ class FrameTransformer:
         position_m = tuple(
             value * self._graph.position_scale for value in position
         )
-        source_frame = str(message.header.frame_id).strip()
-        if not source_frame:
-            source_frame = self._graph.frames.input_frame_override
+        # A configured override is authoritative.  Mocap bridges sometimes stamp
+        # globally expressed poses with the tracked rigid body's link name (for
+        # example ``imu_n_link``).  Treating that metadata as a TF source frame
+        # makes every pose disappear when the link tree is not connected to the
+        # visualization frame.  The graph profile knows the coordinate system of
+        # its configured topics, so prefer it over inconsistent upstream labels.
+        source_frame = (
+            self._graph.frames.input_frame_override
+            or str(message.header.frame_id).strip()
+        )
         if not source_frame:
             self._warn(f'{source.id}:frame', f'{source.id}: empty frame_id ignored')
             return None

@@ -27,7 +27,7 @@ NOKOV PoseStamped topics
 
 - 입력 위치 단위: `millimeter`
 - 출력·RViz fixed frame: `world`
-- 입력 pose frame: 각 메시지의 `header.frame_id` 사용, 빈 frame override 기본값 없음
+- 입력 pose frame: NOKOV 프로파일은 `mocap_origin`으로 강제하고 사용자 프로파일은 override가 없을 때 `header.frame_id` 사용
 - 위치 변환: `p_m = p_mm * 0.001`
 - `world -> mocap_origin`: 이동 0 m, 회전 0 rad인 정적 identity transform
 - live clock: system time, `use_sim_time: false`

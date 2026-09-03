@@ -330,13 +330,17 @@ runtime YAML 안의 상대 bag path는 해당 YAML이 있는 디렉터리를 기
 | key | 기본 preset | 의미 |
 |---|---|---|
 | `target_frame` | `world` | 모든 marker가 최종적으로 표현될 frame |
-| `input_frame_override` | `""` | 입력 `header.frame_id`가 비었을 때만 사용할 검증된 대체 frame |
+| `input_frame_override` | `mocap_origin` | 입력 메시지의 frame 표기와 무관하게 적용할 모캡 좌표 frame |
 | `use_tf_transform` | `true` | source와 target이 다를 때 TF 적용 여부 |
 | `transform_timeout_sec` | `0.0` | exact-stamp TF lookup timeout; 현재 구현은 non-blocking `0.0`만 허용 |
 
 입력 frame이 target과 다르고 TF가 없으면 해당 source를 그리지 않습니다. 지정 timestamp의 transform을 찾지 못했을 때 latest TF로 조용히 대체하지 않습니다.
 
-`input_frame_override`는 실제 모캡 frame을 확인한 경우에만 설정하십시오. 알 수 없는 빈 frame을 임의로 `world`라고 가정하면 잘못된 skeleton이 그려질 수 있습니다.
+`input_frame_override`가 비어 있으면 메시지의 `header.frame_id`를 사용합니다. 값이
+있으면 해당 frame을 우선 적용합니다. 기본 NOKOV 프로파일은 전역 모캡 좌표로
+발행되는 pose가 개별 `imu_n_link`로 표기되어 TF에서 탈락하지 않도록
+`mocap_origin`을 강제합니다. 다른 좌표계의 pose를 연결할 때만 실제 기준 frame에
+맞춰 이 값을 변경하십시오.
 
 TF frame 이름은 leading slash와 공백이 없는 상대 frame 이름이어야 합니다. 예를 들어 `world`는 유효하지만 `/world`는 config validation에서 거부됩니다.
 

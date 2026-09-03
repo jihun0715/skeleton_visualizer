@@ -7,7 +7,9 @@ input_position_unit: millimeter
 
 frames:
   target_frame: world
-  input_frame_override: ""
+  # NOKOV poses are global mocap coordinates even when an upstream bridge labels
+  # them with a tracked link such as imu_n_link.  Force one reliable source frame.
+  input_frame_override: mocap_origin
   use_tf_transform: true
   # Keep TF lookup non-blocking; a missing transform is retried next render tick.
   transform_timeout_sec: 0.0

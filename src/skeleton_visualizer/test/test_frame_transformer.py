@@ -31,6 +31,7 @@ def make_graph(
     target_frame: str = 'world',
     show_axes: bool = False,
     transform_timeout_sec: float = 0.0,
+    input_frame_override: str | None = None,
 ) -> GraphConfig:
     """Build a small immutable graph fixture."""
     source = SourceConfig(
@@ -46,7 +47,7 @@ def make_graph(
         input_position_unit=unit,
         frames=FrameConfig(
             target_frame=target_frame,
-            input_frame_override=None,
+            input_frame_override=input_frame_override,
             use_tf_transform=True,
             transform_timeout_sec=transform_timeout_sec,
         ),
@@ -168,6 +169,20 @@ class FrameTransformerTest(unittest.TestCase):
         self.assertEqual(source, 'mocap_origin')
         self.assertEqual(stamp.nanoseconds, 7_000_000_123)
         self.assertEqual(timeout.nanoseconds, 0)
+
+    def test_configured_frame_override_replaces_incorrect_upstream_link(self) -> None:
+        graph = make_graph(input_frame_override='mocap_origin')
+        message = make_pose(frame_id='imu_n_link', position=(1000.0, 0.0, 0.0))
+        buffer = RecordingBuffer((0.0, 0.0, 0.0))
+
+        result = FrameTransformer(graph, buffer).resolve(
+            graph.sources[0], cached(message)
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.position_m, (1.0, 0.0, 0.0))
+        self.assertEqual(len(buffer.calls), 1)
+        self.assertEqual(buffer.calls[0][1], 'mocap_origin')
 
     def test_invalid_quaternion_hides_only_axes(self) -> None:
         graph = make_graph(show_axes=True)

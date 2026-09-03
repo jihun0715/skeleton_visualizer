@@ -103,7 +103,7 @@ input_position_unit: millimeter
 
 frames:
   target_frame: world
-  input_frame_override: ""
+  input_frame_override: mocap_origin
   use_tf_transform: true
   transform_timeout_sec: 0.0
 
