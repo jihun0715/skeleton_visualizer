@@ -1,6 +1,6 @@
 # 모캡 스켈레톤 시각화 ROS 2 패키지 구현 계획
 
-- 상태: 구현 전 계획
+- 상태: 초기 구현 완료, 실제 NUC·NOKOV·RViz2 현장 검증 대기
 - 기준일: 2026-09-03
 - 대상 workspace: `Project_Soccer/soccer_ws`
 - 패키지명: `skeleton_visualizer`
@@ -52,19 +52,23 @@ soccer_ws/
     └── skeleton_visualizer/
         ├── {package.xml,setup.py,setup.cfg}
         ├── resource/skeleton_visualizer
-        ├── skeleton_visualizer/{node,config_loader,pose_cache,marker_builder,validation}.py
+        ├── skeleton_visualizer/{node,config_loader,validation,models}.py
+        ├── skeleton_visualizer/{pose_cache,time_policy,frame_transformer}.py
+        ├── skeleton_visualizer/{marker_builder,marker_lifecycle}.py
         ├── config/profiles/{body0_dynamic,body0_static}.yaml
         ├── config/runtime/{live,bag}.yaml
         ├── launch/skeleton_visualizer.launch.py
         ├── rviz/skeleton_visualizer.rviz
-        ├── test/{test_config,test_marker,test_launch}.py
+        ├── test/{test_core_config,test_config_loader,test_pose_cache}.py
+        ├── test/{test_time_policy,test_frame_transformer,test_marker}.py
+        ├── test/{test_ros_imports,test_scripts,test_flake8,test_pep257}.py
         └── README.md
 ~~~
 
 - 1차 구현은 Python, `rclpy`, `ament_python`을 사용한다.
 - node는 ROS 입출력과 timer, loader는 YAML 검증을 담당한다.
 - cache는 최신 원본 pose 하나, builder는 단위와 frame이 정리된 marker를 담당한다.
-- 핵심 의존성은 `rclpy`, `geometry_msgs`, `visualization_msgs`, `tf2_ros`, `tf2_geometry_msgs`다.
+- 핵심 의존성은 `rclpy`, `geometry_msgs`, `visualization_msgs`, `tf2_ros`, `tf2_ros_py`다.
 - custom message와 service는 만들지 않는다.
 
 ### workspace 실행 스크립트
@@ -84,7 +88,7 @@ soccer_ws/
 
 ## 4. 설정 계약
 
-- launch 인자는 `graph_config_file`, `runtime_config_file`, `rviz`다.
+- launch 인자는 `graph_config_file`, `runtime_config_file`, `bag_path`, `rviz`다.
 - graph profile은 source, edge, 출력 frame, render, QoS를 정의한다.
 - runtime config는 live/bag, ROS clock, bag player, 정적 TF 제공자를 정의한다.
 - dynamic과 static은 서로 독립된 완전한 profile로 작성한다.
@@ -101,7 +105,7 @@ frames:
   target_frame: world
   input_frame_override: ""
   use_tf_transform: true
-  transform_timeout_sec: 0.02
+  transform_timeout_sec: 0.0
 
 render:
   publish_rate_hz: 30.0
@@ -218,6 +222,7 @@ static_transform:
 - TF translation은 meter이므로 mm-to-m을 먼저 하고 TF를 적용한다.
 - source frame과 target frame이 같으면 단위 변환만 한다.
 - frame이 다르면 원본 stamp의 TF를 조회하며, 사용 중지·실패 시 source를 제외한다.
+- 단일 스레드 callback을 막지 않도록 TF timeout은 0초만 허용하고 누락된 transform은 다음 render tick에서 다시 조회한다.
 - 실패한 조회를 latest TF로 조용히 대체하지 않는다.
 - 모든 point를 target frame으로 만든 뒤 하나의 `MarkerArray`를 구성한다.
 
@@ -294,13 +299,13 @@ ros2 run tf2_ros static_transform_publisher \
 ~~~bash
 printenv ROS_DISTRO
 ros2 bag play --help
-ros2 bag info <bag_directory>
+ros2 bag info /path/to/bag_directory
 ros2 topic info -v /Body0_dynamic_Pelvis/pose
 ros2 topic echo --once /Body0_dynamic_Pelvis/pose
 ros2 topic hz /Body0_dynamic_Pelvis/pose
 ros2 topic info -v /tf_static
 ros2 topic echo --once /tf_static
-ros2 run tf2_tools view_frames
+ros2 run tf2_ros tf2_echo world mocap_origin
 ~~~
 
 - probe에서 frame, stamp, 값 범위, quaternion norm, QoS, rate와 WRTLab 관계를 기록한다.
