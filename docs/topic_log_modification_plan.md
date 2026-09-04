@@ -1,6 +1,6 @@
 # `skeleton_visualizer` 토픽 발행 로그 기능 수정 계획
 
-- 상태: 구현 전 계획
+- 상태: 구현 완료, ROS 2 NUC 통합 검증 대기
 - 기준일: 2026-09-04
 - 대상 workspace: `Project_Soccer/soccer_ws`
 - 대상 package: `skeleton_visualizer`
@@ -138,6 +138,7 @@
 - managed bag 종료로 launch shutdown이 발생해도 같은 저장 경로를 거친다.
 - plot 함수는 중복 호출되어도 한 파일만 생성하도록 idempotent guard를 둔다.
 - matplotlib import와 figure 생성은 종료 단계에서만 수행한다.
+- logger에만 SIGTERM 120초, 후속 SIGKILL 30초의 종료 유예를 적용한다.
 - 저장 성공/실패와 절대 경로, N, duration, message 수를 console에 출력한다.
 - `SIGKILL`, 전원 차단, OS crash에서는 종료 코드를 실행할 수 없어 PNG를 보장하지 않는다.
 

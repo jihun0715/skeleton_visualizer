@@ -6,6 +6,7 @@
 
 - workspace 빠른 시작: [`../../README.md`](../../README.md)
 - 구현 계획: [`../../docs/skeleton_visualizer_plan.md`](../../docs/skeleton_visualizer_plan.md)
+- 토픽 로그 수정 계획: [`../../docs/topic_log_modification_plan.md`](../../docs/topic_log_modification_plan.md)
 
 ## 기능 범위
 
@@ -20,10 +21,12 @@
 - 선택적 `world -> mocap_origin` 정적 TF node 실행
 - 선택적 RViz2와 managed rosbag player 실행
 - stale source와 사라진 marker 정리
+- 실행 중 발견된 모든 published topic의 수신 시각 기록
+- 정상 종료 시 `logs/topic_log.png` 생성
 
 포함하지 않는 기능은 다음과 같습니다.
 
-- IMU 구독·융합과 body posture 추론
+- IMU payload 분석·융합과 body posture 추론
 - pose 또는 TF 보정값 자동 추정
 - 센서 시간 동기화 GT 생성
 - rosbag 녹화와 데이터셋 저장
@@ -43,9 +46,15 @@ tf2_ros_py
 launch / launch_ros
 ament_index_python
 rosgraph_msgs
+rosidl_runtime_py
+sensor_msgs / std_msgs
+tf2_msgs
+rcl_interfaces
+rosbag2_interfaces
 ros2bag
 rviz2
 python3-yaml
+python3-matplotlib
 ```
 
 ROS 2가 설치된 Ubuntu NUC에서 다음 순서로 dependency와 package를 준비합니다. `humble`은 예시이므로 실제 설치 배포판에 맞게 바꾸십시오.
@@ -68,6 +77,7 @@ source install/setup.bash
 | 출력 | `/skeleton_visualizer/markers` | `visualization_msgs/msg/MarkerArray` | reliable, volatile, keep last 1 |
 | 입력 | `/tf`, `/tf_static` | TF | source frame과 target frame이 다를 때 사용 |
 | 입력 | `/clock` | `rosgraph_msgs/msg/Clock` | bag mode에서만 직접 구독 |
+| 로그 입력 | 실행 중 publisher가 발견된 모든 토픽 | ROS graph에 공개된 타입 | best effort, volatile, keep last 1 |
 
 비활성 source에는 subscription을 만들지 않습니다. 출력 marker의 기본 frame은 `world`이며 RViz config도 같은 fixed frame을 사용합니다.
 
@@ -155,6 +165,8 @@ workspace root에서 다음과 같이 실행합니다.
 
 공백이 포함된 경로는 `--bag "/data/trial bag"`처럼 따옴표로 감쌉니다. raw launch에 직접 넘길 때는 `"bag_path:=/data/trial bag"`처럼 대입 전체를 하나의 인자로 유지합니다.
 
+wrapper는 별도 옵션 없이 `topic_activity_logger`를 항상 함께 실행하고, 절대 경로 `${WORKSPACE_ROOT}/logs/topic_log.png`를 launch에 전달합니다. 기존 파일은 다음 정상 종료에 교체됩니다.
+
 ### raw launch
 
 ```bash
@@ -165,10 +177,11 @@ source install/setup.bash
 ros2 launch skeleton_visualizer skeleton_visualizer.launch.py \
   graph_config_file:=config/profiles/body0_dynamic.yaml \
   runtime_config_file:=config/runtime/live.yaml \
+  topic_log_output:=/path/to/soccer_ws/logs/topic_log.png \
   rviz:=true
 ```
 
-launch의 graph/runtime 상대 경로는 설치된 `share/skeleton_visualizer`를 기준으로 해석됩니다. 외부 YAML은 절대 경로를 전달하는 것이 명확합니다.
+launch의 graph/runtime 상대 경로는 설치된 `share/skeleton_visualizer`를 기준으로 해석됩니다. 외부 YAML은 절대 경로를 전달하는 것이 명확합니다. `topic_log_output`은 logger에 절대 경로로 전달되며, 상대 경로를 주면 launch 프로세스의 현재 디렉터리 기준으로 절대화됩니다.
 
 ### node만 직접 실행
 
@@ -181,7 +194,23 @@ ros2 run skeleton_visualizer skeleton_visualizer --ros-args \
   -p use_sim_time:=false
 ```
 
-직접 실행은 RViz2, static transform publisher와 bag player를 실행하지 않습니다. frame bridge가 필요하면 별도로 준비해야 합니다.
+직접 실행은 topic logger, RViz2, static transform publisher와 bag player를 실행하지 않습니다. frame bridge가 필요하면 별도로 준비해야 합니다.
+
+## 토픽 발행 로그
+
+`start_skeleton_visualizer.sh`로 시작한 launch 세션을 `Ctrl-C`로 정상 종료하거나 managed bag 재생이 끝나면 다음 파일이 생성됩니다.
+
+```text
+/path/to/soccer_ws/logs/topic_log.png
+```
+
+logger는 ROS graph를 주기적으로 조회해 실행 중 publisher가 하나 이상 발견된 모든 토픽을 타입에 맞게 구독합니다. 모캡 `PoseStamped`뿐 아니라 IMU, TF, ROS event처럼 첨부 목록에 포함된 타입도 같은 방식으로 기록하며, 늦게 등장한 publisher도 최종 그림에 포함합니다.
+
+PNG는 토픽별 1개 행을 가지는 1열 N행 subplot입니다. callback이 메시지를 받은 local monotonic elapsed time에 작은 빨간 점을 찍으며 점 사이를 선으로 연결하지 않습니다. 따라서 점이 빈 구간은 logger callback에 수신된 메시지가 없었다는 뜻입니다.
+
+이 로그는 payload의 정상 여부를 분석하지 않습니다. pose 행의 점이 연속적이어도 좌표가 고정됐거나 NaN일 수 있습니다. 반대로 빈 구간은 upstream 미발행 외에 DDS 전달 손실, QoS 비호환 또는 logger 과부하일 수도 있습니다. 세션 시작 직후의 짧은 공백은 DDS discovery와 subscription matching 시간일 수 있으므로 토픽별 원래 발행 주기와 함께 판독하십시오.
+
+RViz 창만 닫는 것은 전체 launch 종료가 아닐 수 있습니다. 터미널의 `Ctrl-C`로 세션을 종료한 뒤 console의 저장 성공 메시지와 PNG를 확인하십시오. `SIGKILL`, 전원 차단, OS crash에서는 종료 처리를 실행할 수 없어 PNG 생성을 보장하지 않습니다.
 
 ## live mode
 

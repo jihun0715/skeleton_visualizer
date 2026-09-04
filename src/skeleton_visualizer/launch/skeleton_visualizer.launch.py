@@ -1,4 +1,4 @@
-"""Launch the skeleton visualizer, optional RViz, static TF, and bag player."""
+"""Launch the visualizer, topic logger, optional RViz, TF, and bag player."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +38,13 @@ def _resolve_package_path(value: str, package_share: Path) -> Path:
     return (package_share / path).resolve()
 
 
+def _resolve_output_path(value: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path.resolve()
+
+
 def _launch_setup(context, *args, **kwargs):
     del args, kwargs
     package_share = Path(get_package_share_directory('skeleton_visualizer'))
@@ -48,6 +55,9 @@ def _launch_setup(context, *args, **kwargs):
     runtime_path = _resolve_package_path(
         LaunchConfiguration('runtime_config_file').perform(context),
         package_share,
+    )
+    topic_log_output = _resolve_output_path(
+        LaunchConfiguration('topic_log_output').perform(context)
     )
     graph = load_graph_config(graph_path)
     runtime = load_runtime_config(runtime_path)
@@ -62,7 +72,19 @@ def _launch_setup(context, *args, **kwargs):
             bag=replace(runtime.bag, path=bag_path, play_from_launch=True),
         )
 
-    actions = []
+    actions = [
+        Node(
+            package='skeleton_visualizer',
+            executable='topic_activity_logger',
+            name='topic_activity_logger',
+            output='screen',
+            parameters=[{'output_path': str(topic_log_output)}],
+            # The first headless matplotlib render may build a font cache, and
+            # long sessions can contain millions of receive timestamps.
+            sigterm_timeout='120.0',
+            sigkill_timeout='30.0',
+        )
+    ]
     visualizer = Node(
         package='skeleton_visualizer',
         executable='skeleton_visualizer',
@@ -168,6 +190,11 @@ def generate_launch_description() -> LaunchDescription:
                 'bag_path',
                 default_value='',
                 description='Optional managed bag path overriding runtime YAML',
+            ),
+            DeclareLaunchArgument(
+                'topic_log_output',
+                default_value='logs/topic_log.png',
+                description='Absolute or invocation-relative topic activity PNG path',
             ),
             DeclareLaunchArgument(
                 'rviz',

@@ -3,6 +3,9 @@ build/
 install/
 log/
 
+# Generated runtime diagnostics
+/logs/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -19,4 +22,3 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
-

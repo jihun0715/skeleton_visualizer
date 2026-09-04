@@ -24,7 +24,7 @@ setup(
         (f'share/{PACKAGE_NAME}/launch', package_files('launch/*launch.py')),
         (f'share/{PACKAGE_NAME}/rviz', package_files('rviz/*.rviz')),
     ],
-    install_requires=['setuptools', 'PyYAML'],
+    install_requires=['setuptools', 'PyYAML', 'matplotlib'],
     zip_safe=True,
     maintainer='Jihun',
     maintainer_email='lonniean2002@gmail.com',
@@ -36,6 +36,7 @@ setup(
     entry_points={
         'console_scripts': [
             'skeleton_visualizer = skeleton_visualizer.node:main',
+            'topic_activity_logger = skeleton_visualizer.topic_activity_logger:main',
         ],
     },
     python_requires='>=3.10',

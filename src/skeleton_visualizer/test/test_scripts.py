@@ -171,6 +171,7 @@ class ScriptTestCase(unittest.TestCase):
                 "arg=graph_config_file:=config/profiles/body0_dynamic.yaml",
                 "arg=runtime_config_file:=config/runtime/live.yaml",
                 "arg=rviz:=true",
+                f"arg=topic_log_output:={self.workspace.resolve() / 'logs' / 'topic_log.png'}",
             ],
         )
 
@@ -214,6 +215,7 @@ class ScriptTestCase(unittest.TestCase):
                 f"arg=graph_config_file:={graph_config.resolve()}",
                 f"arg=runtime_config_file:={runtime_config.resolve()}",
                 "arg=rviz:=false",
+                f"arg=topic_log_output:={self.workspace.resolve() / 'logs' / 'topic_log.png'}",
                 f"arg=bag_path:={bag_path.resolve()}",
             ],
         )

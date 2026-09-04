@@ -7,6 +7,7 @@ WORKSPACE_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 PACKAGE_NAME="skeleton_visualizer"
 LAUNCH_FILE="skeleton_visualizer.launch.py"
 CALLER_DIR="$(pwd -P)"
+TOPIC_LOG_OUTPUT="${WORKSPACE_ROOT}/logs/topic_log.png"
 
 runtime="live"
 profile="body0_dynamic"
@@ -194,6 +195,7 @@ launch_arguments=(
   "graph_config_file:=${graph_config}"
   "runtime_config_file:=${runtime_config}"
   "rviz:=${rviz}"
+  "topic_log_output:=${TOPIC_LOG_OUTPUT}"
 )
 
 if [[ -n "${bag_path}" ]]; then
