@@ -42,31 +42,29 @@ class ProfileValidationTest(unittest.TestCase):
         self.assertEqual(profile.imu_indices, (0, 4, 8))
         self.assertEqual(profile.topic_base(4), '/ebimu/imu_4')
         self.assertEqual(profile.render.refresh_interval_ms, 100)
-        self.assertEqual(profile.render.hidden_refresh_interval_ms, 1000)
+        self.assertEqual(profile.render.history_seconds, 30.0)
         with self.assertRaises(FrozenInstanceError):
             profile.profile_name = 'changed'
 
-    def test_render_intervals_can_be_configured(self) -> None:
+    def test_render_settings_can_be_configured(self) -> None:
         data = valid_profile()
         data['render'] = {
             'refresh_interval_ms': 250,
-            'hidden_refresh_interval_ms': 2000,
+            'history_seconds': 15.5,
         }
 
         profile = parse_profile_config(data, SOURCE)
 
         self.assertEqual(profile.render.refresh_interval_ms, 250)
-        self.assertEqual(profile.render.hidden_refresh_interval_ms, 2000)
+        self.assertEqual(profile.render.history_seconds, 15.5)
 
-    def test_render_intervals_are_strict_and_hidden_is_not_faster(self) -> None:
+    def test_render_settings_are_strict_and_bounded(self) -> None:
         cases = (
             ('refresh_interval_ms', True, '$.render.refresh_interval_ms'),
             ('refresh_interval_ms', 15, '$.render.refresh_interval_ms'),
-            (
-                'hidden_refresh_interval_ms',
-                60001,
-                '$.render.hidden_refresh_interval_ms',
-            ),
+            ('history_seconds', True, '$.render.history_seconds'),
+            ('history_seconds', 0.0, '$.render.history_seconds'),
+            ('history_seconds', float('inf'), '$.render.history_seconds'),
         )
         for key, value, expected_key in cases:
             with self.subTest(key=key, value=value):
@@ -76,26 +74,16 @@ class ProfileValidationTest(unittest.TestCase):
                     parse_profile_config(data, SOURCE)
                 self.assertEqual(caught.exception.key, expected_key)
 
-        data = valid_profile()
-        data['render'] = {
-            'refresh_interval_ms': 1000,
-            'hidden_refresh_interval_ms': 100,
-        }
-        with self.assertRaises(ConfigError) as caught:
-            parse_profile_config(data, SOURCE)
-        self.assertEqual(
-            caught.exception.key,
-            '$.render.hidden_refresh_interval_ms',
-        )
-
     def test_render_rejects_unknown_keys(self) -> None:
-        data = valid_profile()
-        data['render'] = {'refresh_intervl_ms': 100}
+        for key in ('refresh_intervl_ms', 'hidden_refresh_interval_ms'):
+            with self.subTest(key=key):
+                data = valid_profile()
+                data['render'] = {key: 100}
 
-        with self.assertRaises(ConfigError) as caught:
-            parse_profile_config(data, SOURCE)
+                with self.assertRaises(ConfigError) as caught:
+                    parse_profile_config(data, SOURCE)
 
-        self.assertEqual(caught.exception.key, '$.render.refresh_intervl_ms')
+                self.assertEqual(caught.exception.key, f'$.render.{key}')
 
     def test_schema_version_is_exact_integer_one(self) -> None:
         for invalid in (True, 0, 2):
@@ -235,7 +223,7 @@ class ProfileLoaderTest(unittest.TestCase):
         profile = load_profile_config(path)
         self.assertEqual(profile.imu_indices, tuple(range(9)))
         self.assertEqual(profile.render.refresh_interval_ms, 100)
-        self.assertEqual(profile.render.hidden_refresh_interval_ms, 1000)
+        self.assertEqual(profile.render.history_seconds, 30.0)
 
     def test_invalid_yaml_reports_root_and_line(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

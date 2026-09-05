@@ -11,6 +11,8 @@ from imu_visualizer.rqt_plugin import (
     build_imu_group_curves,
     build_tab_definitions,
     default_selection,
+    enable_pyqtgraph_performance,
+    replace_plot_snapshot,
     topics_for_selection,
 )
 from imu_visualizer.validation import parse_profile_config
@@ -225,9 +227,7 @@ class FakePauseButton:
 
 
 class FakePlotWidget:
-    def __init__(self, *, subscribed=True, paused=False):
-        self._redraw_interval = 40
-        self._rosdata = {'curve': object()} if subscribed else {}
+    def __init__(self, *, paused=False):
         self.pause_button = FakePauseButton(paused)
         self.enable_calls = []
 
@@ -236,8 +236,9 @@ class FakePlotWidget:
 
 
 class FakeTabs:
-    def __init__(self, widgets):
+    def __init__(self, widgets, current_index=0):
         self.widgets = widgets
+        self.current_index = current_index
 
     def count(self):
         return len(self.widgets)
@@ -245,43 +246,240 @@ class FakeTabs:
     def widget(self, index):
         return self.widgets[index]
 
+    def currentIndex(self):
+        return self.current_index
 
-class RefreshSchedulingTest(unittest.TestCase):
-    def test_current_tab_is_fast_and_hidden_tabs_batch_updates(self):
+
+class FakeCheckBox:
+    def __init__(self, checked):
+        self.checked = checked
+
+    def isChecked(self):
+        return self.checked
+
+
+class FakeDataPlot:
+    def __init__(self):
+        self.clear_calls = []
+        self.update_calls = []
+        self.redraw_calls = 0
+        self.add_calls = []
+        self.remove_calls = []
+
+    def clear_values(self, curve_id):
+        self.clear_calls.append(curve_id)
+
+    def update_values(self, curve_id, xs, ys, sort_data=True):
+        self.update_calls.append((curve_id, xs, ys, sort_data))
+
+    def redraw(self):
+        self.redraw_calls += 1
+
+    def add_curve(self, curve_id, curve_name, xs, ys):
+        self.add_calls.append((curve_id, curve_name, xs, ys))
+
+    def remove_curve(self, curve_id):
+        self.remove_calls.append(curve_id)
+
+
+class FakeBuffer:
+    def __init__(self, origin, snapshot):
+        self.origin = origin
+        self.snapshot = snapshot
+        self.requested_curve_ids = None
+
+    def snapshot_with_origin(self, curve_ids):
+        self.requested_curve_ids = curve_ids
+        return self.origin, {
+            curve_id: self.snapshot.get(curve_id, ())
+            for curve_id in curve_ids
+        }
+
+
+class FakePlotItem:
+    def __init__(self):
+        self.downsampling_calls = []
+        self.clip_calls = []
+
+    def setDownsampling(self, **kwargs):
+        self.downsampling_calls.append(kwargs)
+
+    def setClipToView(self, enabled):
+        self.clip_calls.append(enabled)
+
+
+class FakePyQtGraphDataPlot:
+    def __init__(self, title='PyQtGraph'):
+        self.title = title
+        self.plot_item = FakePlotItem()
+        plot_widget = type(
+            'PlotWidgetBackend',
+            (),
+            {'getPlotItem': lambda inner_self: self.plot_item},
+        )()
+        self._data_plot_widget = type(
+            'Backend',
+            (),
+            {'_plot_widget': plot_widget},
+        )()
+
+    def getTitle(self):
+        return self.title
+
+
+class RenderingPipelineTest(unittest.TestCase):
+    def test_tab_change_stops_every_stock_timer_and_renders_once(self):
         widgets = [FakePlotWidget() for _ in range(3)]
         plugin = object.__new__(ImuVisualizerPlugin)
-        plugin._profile = make_profile((0,))
+        plugin._plot_widgets = {
+            str(index): widget for index, widget in enumerate(widgets)
+        }
         plugin._tabs = FakeTabs(widgets)
+        calls = []
+        plugin._sync_active_tab_curves = lambda: calls.append('sync')
+        plugin._render_active_tab = lambda: calls.append('render')
 
         plugin._on_current_tab_changed(1)
 
         self.assertEqual(
-            [widget._redraw_interval for widget in widgets],
-            [1000, 100, 1000],
-        )
-        self.assertEqual(
             [widget.enable_calls for widget in widgets],
-            [[True], [True], [True]],
+            [[False], [False], [False]],
+        )
+        self.assertEqual(calls, ['sync', 'render'])
+
+    def test_snapshot_replacement_uses_relative_time_and_never_sorts(self):
+        data_plot = FakeDataPlot()
+
+        replace_plot_snapshot(
+            data_plot,
+            100.0,
+            {
+                'x': ((100.0, 1.0), (101.5, 2.0)),
+                'empty': (),
+            },
         )
 
-    def test_empty_or_user_paused_tabs_are_not_restarted(self):
-        widgets = [
-            FakePlotWidget(subscribed=False),
-            FakePlotWidget(paused=True),
-        ]
+        self.assertEqual(data_plot.clear_calls, ['x', 'empty'])
+        self.assertEqual(
+            data_plot.update_calls,
+            [('x', [0.0, 1.5], [1.0, 2.0], False)],
+        )
+        self.assertEqual(data_plot.redraw_calls, 1)
+
+    def test_only_current_tab_receives_a_snapshot(self):
+        profile = make_profile((0, 1))
+        definitions = build_tab_definitions(profile)
+        active_definition = definitions[1]
+        active_curves = dict(active_definition.topics_by_imu)[0]
+        plots = {definition.key: FakeDataPlot() for definition in definitions}
+        widgets = {
+            definition.key: FakePlotWidget() for definition in definitions
+        }
+        sample = {active_curves[0]: ((10.0, 3.0),)}
+        plugin = object.__new__(ImuVisualizerPlugin)
+        plugin._profile = profile
+        plugin._tab_definitions = definitions
+        plugin._tabs = FakeTabs(
+            list(widgets.values()),
+            current_index=1,
+        )
+        plugin._plot_widgets = widgets
+        plugin._data_plots = plots
+        plugin._displayed_curves = {
+            definition.key: set() for definition in definitions
+        }
+        plugin._displayed_curves[active_definition.key].update(active_curves)
+        plugin._checkboxes = {
+            0: FakeCheckBox(True),
+            1: FakeCheckBox(False),
+        }
+        plugin._buffer = FakeBuffer(10.0, sample)
+
+        rendered = plugin._render_active_tab()
+
+        self.assertTrue(rendered)
+        self.assertEqual(plugin._buffer.requested_curve_ids, active_curves)
+        self.assertEqual(plots[active_definition.key].redraw_calls, 1)
+        for definition in definitions:
+            if definition is not active_definition:
+                self.assertEqual(plots[definition.key].redraw_calls, 0)
+
+    def test_curve_selection_is_materialized_only_in_the_visible_tab(self):
+        profile = make_profile((0, 1))
+        definitions = build_tab_definitions(profile)
+        plots = {definition.key: FakeDataPlot() for definition in definitions}
+        plugin = object.__new__(ImuVisualizerPlugin)
+        plugin._profile = profile
+        plugin._tab_definitions = definitions
+        plugin._tabs = FakeTabs(
+            [object() for _definition in definitions],
+            current_index=2,
+        )
+        plugin._data_plots = plots
+        plugin._displayed_curves = {
+            definition.key: set() for definition in definitions
+        }
+        plugin._checkboxes = {
+            0: FakeCheckBox(True),
+            1: FakeCheckBox(False),
+        }
+
+        desired = plugin._sync_active_tab_curves()
+
+        active = definitions[2]
+        self.assertEqual(desired, dict(active.topics_by_imu)[0])
+        self.assertEqual(len(plots[active.key].add_calls), 3)
+        for definition in definitions:
+            if definition is not active:
+                self.assertEqual(plots[definition.key].add_calls, [])
+
+    def test_user_paused_active_tab_is_not_rendered(self):
+        profile = make_profile((0,))
+        definition = build_tab_definitions(profile)[0]
+        plugin = object.__new__(ImuVisualizerPlugin)
+        plugin._profile = profile
+        plugin._tab_definitions = (definition,)
+        plugin._tabs = FakeTabs([object()])
+        plugin._plot_widgets = {
+            definition.key: FakePlotWidget(paused=True)
+        }
+
+        self.assertFalse(plugin._render_active_tab())
+
+    def test_pyqtgraph_peak_downsampling_and_clipping_are_enabled(self):
+        data_plot = FakePyQtGraphDataPlot()
+
+        enabled = enable_pyqtgraph_performance(data_plot)
+
+        self.assertTrue(enabled)
+        self.assertEqual(
+            data_plot.plot_item.downsampling_calls,
+            [{'auto': True, 'mode': 'peak'}],
+        )
+        self.assertEqual(data_plot.plot_item.clip_calls, [True])
+        self.assertFalse(
+            enable_pyqtgraph_performance(
+                FakePyQtGraphDataPlot(title='MatPlot')
+            )
+        )
+
+    def test_collector_readiness_does_not_depend_on_visible_selection(self):
         plugin = object.__new__(ImuVisualizerPlugin)
         plugin._profile = make_profile((0,))
-        plugin._tabs = FakeTabs(widgets)
+        plugin._collector = type(
+            'Collector',
+            (),
+            {'subscription_count': 3},
+        )()
 
-        plugin._on_current_tab_changed(0)
-
-        self.assertEqual([widget.enable_calls for widget in widgets], [[], []])
+        self.assertTrue(plugin._collector_is_ready())
 
     def test_backend_report_warns_only_for_fallback(self):
         plugin = object.__new__(ImuVisualizerPlugin)
         plugin._profile = make_profile((0,))
         plugin._node = FakeNode(FakeLogger())
         plugin._plot_backend_titles = ['PyQtGraph'] * 5
+        plugin._downsampling_states = [True] * 5
 
         plugin._report_plot_backends()
 
@@ -289,6 +487,7 @@ class RefreshSchedulingTest(unittest.TestCase):
         self.assertEqual(plugin._node.logger.warning_messages, [])
 
         plugin._plot_backend_titles = ['MatPlot'] * 5
+        plugin._downsampling_states = [False] * 5
         plugin._report_plot_backends()
 
         self.assertEqual(len(plugin._node.logger.warning_messages), 1)
@@ -318,8 +517,8 @@ class ManagedBagStartupTest(unittest.TestCase):
         plugin._resume_future = None
         plugin._ready_poll_count = 0
         plugin._startup_timer = FakeTimer()
-        plugin._ensure_selected_topics = lambda: True
-        plugin._selected_publishers_are_visible = lambda: True
+        plugin._collector_is_ready = lambda: True
+        plugin._source_publishers_are_visible = lambda: True
         plugin._node = FakeNode(FakeLogger())
         return plugin
 

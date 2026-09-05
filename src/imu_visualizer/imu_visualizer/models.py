@@ -41,10 +41,10 @@ class PlotConfig:
 
 @dataclass(frozen=True)
 class RenderConfig:
-    """Refresh periods for visible and hidden plot tabs."""
+    """Visible-tab refresh period and retained sample history."""
 
     refresh_interval_ms: int
-    hidden_refresh_interval_ms: int
+    history_seconds: float
 
 
 @dataclass(frozen=True)

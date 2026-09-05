@@ -12,7 +12,7 @@
 - live publisher와 managed/external rosbag 재생을 모두 지원한다.
 - 사용법은 기존 `skeleton_visualizer`의 config, launch, wrapper 흐름과 맞춘다.
 - 새 패키지는 IMU message를 보정, 필터링, 변환 또는 재발행하지 않는다.
-- 각 그래프는 설치된 stock `rqt_plot` widget을 사용하고 하나의 rqt GUI로 묶는다.
+- rqt plugin 내의 PyQtGraph plot을 물리량별로 구성해 하나의 GUI로 묶는다.
 - custom message, RViz, TF, marker, 로그 저장과 quaternion→Euler 변환은 제외한다.
 
 ## 2. 입력 토픽과 필드
@@ -31,7 +31,7 @@
 
 - 최상위 rqt GUI process와 운영체제 창은 정확히 하나만 실행한다.
 - 창 내부에 orientation, angular velocity, acceleration, magnetic field, voltage 탭을 둔다.
-- 각 탭은 독립 좌표축을 가진 stock `rqt_plot` widget 하나를 포함한다.
+- 각 탭은 독립 좌표축을 가진 PyQtGraph plot 하나를 포함한다.
 - 서로 다른 단위의 전체 126개 curve를 한 좌표축에 합치지 않는다.
 - 상단 IMU 0~8 체크박스로 모든 탭에 표시할 센서를 동적으로 선택한다.
 - 시작 시 profile의 첫 번째 IMU 하나만 선택하고 필요할 때 비교 센서를 추가한다.
@@ -42,11 +42,13 @@
 
 - workspace script는 기존 공용 `build.sh`와 새 `start_imu_visualizer.sh`를 사용한다.
 - package metadata는 `package.xml`, `setup.py`, `setup.cfg`, resource와 README로 구성한다.
-- Python module은 model, loader, validation, curve builder, rqt plugin과 readiness로 나눈다.
+- Python module은 model, loader, validation, curve builder, shared collector, ring buffer,
+  rqt plugin과 readiness로 나눈다.
 - profile/runtime YAML, launch 파일과 config/command/launch/script 테스트를 함께 둔다.
 - 구현 기반은 Python 3.10 이상과 `ament_python`으로 한다.
 - readiness helper는 payload를 구독하지 않고 ROS graph의 topic/type만 확인한다.
-- 주요 의존성은 `rclpy`, `launch`, `launch_ros`, `rqt_plot`, `sensor_msgs`, `ros2bag`, `python3-yaml`이다.
+- 주요 의존성은 `rclpy`, `launch`, `launch_ros`, `rqt_gui_py`, `sensor_msgs`,
+  `ros2bag`, `python3-yaml`, `python3-pyqtgraph`다.
 - `skeleton_visualizer` module을 import하지 않고 독립 package로 유지한다.
 
 ## 5. profile config 계약
@@ -62,7 +64,7 @@ plots: {
 }
 render:
   refresh_interval_ms: 100
-  hidden_refresh_interval_ms: 1000
+  history_seconds: 30.0
 ~~~
 
 - `imu_indices`는 0~8 범위의 중복 없는 정수 목록이어야 한다.
@@ -70,8 +72,8 @@ render:
 - `topic_prefix`는 absolute ROS topic이고 `{index}` placeholder를 정확히 하나 포함해야 한다.
 - 알려진 plot key만 허용하며 오타와 알 수 없는 key는 config 오류로 거부한다.
 - config 변경은 재실행으로 반영하며 hot reload는 지원하지 않는다.
-- 활성 탭은 기본 100ms, 숨은 탭은 기본 1000ms 단위로 갱신한다.
-- 두 갱신 주기는 profile의 `render`에서 조절하고 숨은 탭은 활성 탭보다 빠를 수 없다.
+- 활성 탭의 기본 갱신 주기는 `refresh_interval_ms: 100`이다.
+- curve별 기본 보관 구간은 `history_seconds: 30.0`이며 숨은 탭은 렌더링하지 않는다.
 
 ## 6. live/bag runtime과 launch 흐름
 
@@ -82,7 +84,7 @@ render:
 - bag config는 `play_from_launch`, `path`, `rate`, `loop`, `start_paused`, `delay_sec`를 가진다.
 - managed bag은 player를 먼저 시작하고 `--clock --delay <sec>`를 적용한다.
 - readiness 성공 후 단일 `rqt_gui` process와 IMU dashboard plugin을 실행한다.
-- managed player는 일시정지 상태로 publisher를 만들고 초기 plot 구독 뒤 자동 재개한다.
+- managed player는 일시정지 상태로 publisher를 만들고 공유 raw-topic 구독 뒤 자동 재개한다.
 - runtime의 `start_paused: true`이면 자동 재개하지 않고 사용자가 재개한다.
 - bag 종료 시 전체 launch도 종료한다.
 - external bag은 `play_from_launch: false`로 두고 외부 player가 publisher를 먼저 개설하게 한다.
@@ -99,28 +101,36 @@ render:
 - 공용 build wrapper는 각 package 존재를 하드코딩하지 않고 colcon discovery에 맡긴다.
 - 두 wrapper는 자동 dependency 설치, sudo, 기존 build 삭제를 수행하지 않는다.
 
-## 8. stock rqt_plot 제약
+## 8. 수집·buffer·렌더링 성능 구조
 
-- Humble `rqt_plot`은 시작 시 initial topic을 한 번만 resolve하므로 readiness 뒤에 GUI를 만든다.
-- stock standalone 한 개는 좌표축 하나뿐이므로 dashboard가 PlotWidget을 탭별로 분리한다.
-- PyQtGraph를 실행 의존성으로 제공하고 실제 선택 backend를 시작 로그에 남긴다.
-- 현재 탭만 빠르게 그리고 숨은 탭은 데이터를 모아 1Hz로 반영해 렌더링 부하를 줄인다.
-- header가 있는 IMU의 x축은 stock rqt_plot이 `header.stamp - process 시작 wall time`으로 정한다.
-- 오래된 bag은 음수 offset, loop/seek는 curve 중첩이나 역행을 보일 수 있다.
-- 기본 bag profile은 `loop: false`로 두고 반복 관찰은 launch 재시작을 권장한다.
-- 정확한 bag-relative x축이 필요하면 custom plotter가 필요하지만 이번 범위에는 포함하지 않는다.
+- curve field별 subscriber를 만들지 않고 raw source topic당 subscriber 하나를 공유한다.
+- IMU 9개의 `/data`, `/mag`, `/battery`를 전부 쓰는 최대 구성도 subscription은 27개다.
+- 각 callback은 message field를 한 번만 추출해 필요한 curve buffer에 분배한다.
+- curve buffer는 최근 `history_seconds` 구간만 유지하는 thread-safe ring buffer다.
+- 시간순으로 들어온 샘플을 그대로 append하며 갱신마다 전체 정렬하지 않는다.
+- source topic의 timestamp가 직전 값보다 작아지면 loop, seek 또는 clock epoch
+  변경으로 보고 모든 buffer를 atomically clear한다.
+- 현재 보이는 탭만 `refresh_interval_ms`마다 snapshot을 그리고 숨은 탭은
+  `setData()`를 호출하지 않는다.
+- 탭 전환 시 새로 보이는 탭을 현재 ring buffer snapshot으로 즉시 갱신한다.
+- PyQtGraph의 automatic downsampling은 `peak` mode로 피크를 보존하고,
+  `clipToView`로 현재 x축 범위 밖의 점을 그리지 않는다.
+- downsampling과 clipping의 오름차순 x축 전제는 in-order append와 rollback clear로 유지한다.
 
 ## 9. 검증 계획
 
-- loader 단위 테스트로 ID 범위, topic 27개, 그룹별 curve 개수와 순서를 검증한다.
+- loader 단위 테스트로 ID 범위, topic 27개, render 주기·이력 제약,
+  그룹별 curve 개수와 순서를 검증한다.
 - curve test로 slash field path, 그룹 순서, 중복 제거와 IMU별 분리를 확인한다.
-- plugin helper test로 첫 IMU 기본 선택과 비활성 탭 제외를 확인한다.
+- ring buffer test로 30초 trim, in-order 보존, timestamp rollback clear와 thread safety를 확인한다.
+- plugin/collector test로 첫 IMU 기본 선택, raw topic당 단일 구독과 비활성 탭 제외를 확인한다.
 - launch test로 live에서 bag process가 없고 managed bag에는 clock/delay가 붙는지 확인한다.
 - readiness test로 즉시 성공, 지연 발견, timeout과 누락 topic 오류를 확인한다.
 - wrapper test로 실행 권한, Bash 문법, 공백 경로와 잘못된 인자를 확인한다.
 - build test로 단일 실행이 package 선택 제한 없이 전체 workspace build를 호출하는지 확인한다.
 - ROS 없는 환경에서는 config parsing과 curve 구성을 순수 단위 테스트로 검증한다.
-- NUC에서는 단일 GUI, 탭/체크 선택, 실제 subscription과 live/bag 종료를 확인한다.
+- NUC에서는 단일 GUI, 탭/체크 선택, subscription 최대 27개,
+  숨은 탭 render 중지와 live/bag 종료를 확인한다.
 - 실제 Qt display에서 GUI smoke test와 CPU/RSS 및 skeleton marker rate를 비교한다.
 
 ## 10. 비수정 경계와 완료 조건

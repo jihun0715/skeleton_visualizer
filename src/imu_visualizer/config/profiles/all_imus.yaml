@@ -9,6 +9,6 @@ plots:
   magnetic_field: true
   battery_voltage: true
 render:
-  # The visible tab redraws at 10 Hz; hidden tabs batch updates at 1 Hz.
+  # Only the visible tab redraws at 10 Hz; retain the latest 30 seconds.
   refresh_interval_ms: 100
-  hidden_refresh_interval_ms: 1000
+  history_seconds: 30.0

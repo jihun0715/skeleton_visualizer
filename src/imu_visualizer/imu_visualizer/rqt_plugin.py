@@ -1,12 +1,14 @@
-"""Single-window rqt plugin composed from stock rqt_plot widgets."""
+"""Single-window rqt plugin with shared IMU subscriptions."""
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, FrozenSet, Sequence, Tuple
+from typing import Any, FrozenSet, Mapping, Optional, Sequence, Tuple
 
 from .config_loader import load_profile_config
 from .models import ImuProfileConfig
-from .plot_command_builder import PlotSpec, build_plot_specs
+from .plot_command_builder import PlotSpec, build_plot_specs, required_topics
+from .series_buffer import Sample, TimeSeriesRingBuffer
+from .shared_collector import SharedTopicCollector
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,44 @@ def topics_for_selection(
     )
 
 
+def replace_plot_snapshot(
+    data_plot: Any,
+    origin_timestamp: Optional[float],
+    curves: Mapping[str, Tuple[Sample, ...]],
+) -> None:
+    """Replace bounded curve data without rqt_plot's full-array argsort."""
+    for curve_id, samples in curves.items():
+        data_plot.clear_values(curve_id)
+        if origin_timestamp is None or not samples:
+            continue
+        values_x = []
+        values_y = []
+        for timestamp, value in samples:
+            values_x.append(timestamp - origin_timestamp)
+            values_y.append(value)
+        data_plot.update_values(
+            curve_id,
+            values_x,
+            values_y,
+            sort_data=False,
+        )
+    data_plot.redraw()
+
+
+def enable_pyqtgraph_performance(data_plot: Any) -> bool:
+    """Enable view-aware peak downsampling on Humble's PyQtGraph backend."""
+    if data_plot.getTitle() != 'PyQtGraph':
+        return False
+    try:
+        backend = data_plot._data_plot_widget
+        plot_item = backend._plot_widget.getPlotItem()
+        plot_item.setDownsampling(auto=True, mode='peak')
+        plot_item.setClipToView(True)
+    except (AttributeError, RuntimeError, TypeError):
+        return False
+    return True
+
+
 # Keep the deterministic helpers above importable on development hosts that do
 # not have ROS 2 or Qt installed.
 try:
@@ -104,7 +144,13 @@ try:
     from rqt_gui_py.plugin import Plugin
     from rqt_plot.data_plot import DataPlot
     from rqt_plot.plot_widget import PlotWidget
+    from rclpy.qos import (
+        QoSDurabilityPolicy,
+        QoSProfile,
+        QoSReliabilityPolicy,
+    )
     from rosbag2_interfaces.srv import Resume
+    from sensor_msgs.msg import BatteryState, Imu, MagneticField
 except ImportError as exc:  # pragma: no cover - exercised only off the ROS host.
     _GUI_IMPORT_ERROR = exc
     Plugin = object  # type: ignore[assignment,misc]
@@ -134,9 +180,16 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
         self._resume_managed_bag = self._read_resume_managed_bag()
         self._profile = self._load_profile()
         self._tab_definitions = build_tab_definitions(self._profile)
+        self._buffer = TimeSeriesRingBuffer(
+            history_seconds=self._profile.render.history_seconds
+        )
         self._plot_widgets: dict[str, Any] = {}
+        self._data_plots: dict[str, Any] = {}
+        self._displayed_curves: dict[str, set[str]] = {}
         self._plot_backend_titles = []
+        self._downsampling_states = []
         self._checkboxes: dict[int, Any] = {}
+        self._collector = None
         self._resume_client = None
         self._resume_future = None
         self._ready_poll_count = 0
@@ -155,11 +208,28 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
         root_layout.addWidget(self._tabs)
         self._create_plot_tabs()
         self._tabs.currentChanged.connect(self._on_current_tab_changed)
-        self._on_current_tab_changed(self._tabs.currentIndex())
-        self._report_plot_backends()
         self._create_imu_selector(selector_layout)
 
+        self._collector = SharedTopicCollector(
+            node=self._node,
+            profile=self._profile,
+            buffer=self._buffer,
+            message_types_by_type_name={
+                'sensor_msgs/msg/Imu': Imu,
+                'sensor_msgs/msg/MagneticField': MagneticField,
+                'sensor_msgs/msg/BatteryState': BatteryState,
+            },
+            qos_factory=self._subscription_qos,
+            receipt_time=self._receipt_time,
+            warn=self._node.get_logger().warning,
+        )
+        self._on_current_tab_changed(self._tabs.currentIndex())
+        self._report_plot_backends()
+
         context.add_widget(self._widget)
+        self._render_timer = QTimer(self._widget)
+        self._render_timer.timeout.connect(self._render_active_tab)
+        self._render_timer.start(self._profile.render.refresh_interval_ms)
         self._startup_timer = QTimer(self._widget)
         self._startup_timer.timeout.connect(self._complete_startup)
         self._startup_timer.start(self._STARTUP_POLL_MS)
@@ -197,48 +267,65 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
                 initial_topics=(),
                 start_paused=False,
             )
-            plot_widget._redraw_interval = (
-                self._profile.render.hidden_refresh_interval_ms
-            )
             plot_widget.setObjectName(f'imuPlot_{definition.key}')
             data_plot = DataPlot(plot_widget)
             data_plot.set_autoscale(x=False)
             data_plot.set_autoscale(
                 y=DataPlot.SCALE_EXTEND | DataPlot.SCALE_VISIBLE
             )
-            data_plot.set_xlim([0.0, 10.0])
+            data_plot.set_xlim([0.0, self._profile.render.history_seconds])
             plot_widget.switch_data_plot_widget(data_plot)
+            plot_widget.enable_timer(False)
+            plot_widget.topic_edit.setVisible(False)
+            plot_widget.subscribe_topic_button.setVisible(False)
+            plot_widget.remove_topic_button.setVisible(False)
+            plot_widget.setAcceptDrops(False)
+            data_plot.setAcceptDrops(False)
+            # PlotWidget's stock clicked slot controls its own per-widget
+            # timer. This later connection always stops that unused timer.
+            plot_widget.pause_button.clicked.connect(
+                lambda _checked, widget=plot_widget: widget.enable_timer(False)
+            )
+            plot_widget.clear_button.clicked.connect(
+                lambda _checked=False, key=definition.key: self._clear_tab(key)
+            )
             self._plot_backend_titles.append(data_plot.getTitle())
+            self._downsampling_states.append(
+                enable_pyqtgraph_performance(data_plot)
+            )
             self._plot_widgets[definition.key] = plot_widget
+            self._data_plots[definition.key] = data_plot
+            self._displayed_curves[definition.key] = set()
             self._tabs.addTab(plot_widget, definition.title)
 
     def _on_current_tab_changed(self, current_index: int) -> None:
-        """Render the visible tab frequently and batch updates for hidden tabs."""
-        for tab_index in range(self._tabs.count()):
-            plot_widget = self._tabs.widget(tab_index)
-            if tab_index == current_index:
-                interval_ms = self._profile.render.refresh_interval_ms
-            else:
-                interval_ms = self._profile.render.hidden_refresh_interval_ms
-            plot_widget._redraw_interval = interval_ms
-
-            # Restart only running plots. A user-paused tab must stay paused.
-            if plot_widget._rosdata and not plot_widget.pause_button.isChecked():
-                plot_widget.enable_timer(True)
+        """Materialize and redraw only the tab that has become visible."""
+        del current_index
+        for plot_widget in self._plot_widgets.values():
+            plot_widget.enable_timer(False)
+        self._sync_active_tab_curves()
+        self._render_active_tab()
 
     def _report_plot_backends(self) -> None:
         backend_titles = sorted(set(self._plot_backend_titles))
         rendered_titles = ', '.join(backend_titles)
         self._node.get_logger().info(
             'IMU plot backend: '
-            f'{rendered_titles}; visible refresh '
-            f'{self._profile.render.refresh_interval_ms} ms; hidden refresh '
-            f'{self._profile.render.hidden_refresh_interval_ms} ms'
+            f'{rendered_titles}; shared source subscribers: '
+            f'{len(required_topics(self._profile))}; history: '
+            f'{self._profile.render.history_seconds:g} s; active refresh: '
+            f'{self._profile.render.refresh_interval_ms} ms; '
+            'hidden rendering: disabled'
         )
         if backend_titles != [self._PREFERRED_BACKEND_TITLE]:
             self._node.get_logger().warning(
                 'PyQtGraph backend is unavailable; rqt_plot selected '
                 f'{rendered_titles}, which may use substantially more CPU'
+            )
+        elif not all(self._downsampling_states):
+            self._node.get_logger().warning(
+                'PyQtGraph downsampling could not be enabled for every tab; '
+                'the installed rqt_plot or PyQtGraph API may be incompatible'
             )
 
     def _create_imu_selector(self, selector_layout: Any) -> None:
@@ -258,15 +345,9 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
         self._checkboxes[default_selection(self._profile)[0]].setChecked(True)
 
     def _set_imu_enabled(self, index: int, enabled: bool) -> None:
-        for definition in self._tab_definitions:
-            plot_widget = self._plot_widgets[definition.key]
-            topics = dict(definition.topics_by_imu)[index]
-            for topic in topics:
-                subscribed = topic in plot_widget._rosdata
-                if enabled and not subscribed:
-                    plot_widget.add_topic(topic)
-                elif not enabled and subscribed:
-                    plot_widget.remove_topic(topic)
+        del index, enabled
+        self._sync_active_tab_curves()
+        self._render_active_tab()
 
     def _selected_indices(self) -> FrozenSet[int]:
         return frozenset(
@@ -275,28 +356,110 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             if checkbox.isChecked()
         )
 
-    def _ensure_selected_topics(self) -> bool:
-        """Retry rqt topic setup until every currently selected curve exists."""
-        selected = self._selected_indices()
-        if not selected:
+    def _collector_is_ready(self) -> bool:
+        """Confirm the shared raw-topic collector is fully constructed."""
+        return self._collector is not None and (
+            self._collector.subscription_count
+            == len(required_topics(self._profile))
+        )
+
+    def _source_publishers_are_visible(self) -> bool:
+        topics = self._collector.source_topics_for_indices(
+            self._profile.imu_indices
+        )
+        return all(self._node.count_publishers(topic) > 0 for topic in topics)
+
+    def _active_tab_definition(self) -> Optional[TabDefinition]:
+        index = self._tabs.currentIndex()
+        if index < 0 or index >= len(self._tab_definitions):
+            return None
+        return self._tab_definitions[index]
+
+    def _sync_active_tab_curves(self) -> Tuple[str, ...]:
+        definition = self._active_tab_definition()
+        if definition is None:
+            return ()
+
+        desired = topics_for_selection(
+            definition,
+            self._selected_indices(),
+        )
+        desired_set = set(desired)
+        displayed = self._displayed_curves[definition.key]
+        data_plot = self._data_plots[definition.key]
+
+        for curve_id in tuple(displayed):
+            if curve_id not in desired_set:
+                data_plot.remove_curve(curve_id)
+                displayed.remove(curve_id)
+        for curve_id in desired:
+            if curve_id not in displayed:
+                data_plot.add_curve(curve_id, curve_id, (), ())
+                displayed.add(curve_id)
+        return desired
+
+    def _render_active_tab(self) -> bool:
+        """Copy one bounded snapshot into the currently visible plot only."""
+        definition = self._active_tab_definition()
+        if definition is None:
+            return False
+        plot_widget = self._plot_widgets[definition.key]
+        if plot_widget.pause_button.isChecked():
             return False
 
-        all_ready = True
-        for definition in self._tab_definitions:
-            plot_widget = self._plot_widgets[definition.key]
-            for topic in topics_for_selection(definition, selected):
-                if topic not in plot_widget._rosdata:
-                    plot_widget.add_topic(topic)
-                if topic not in plot_widget._rosdata:
-                    all_ready = False
-        return all_ready
-
-    def _selected_publishers_are_visible(self) -> bool:
-        for plot_widget in self._plot_widgets.values():
-            for rosdata in plot_widget._rosdata.values():
-                if self._node.count_publishers(rosdata.sub.topic_name) < 1:
-                    return False
+        curve_ids = tuple(
+            curve_id
+            for curve_id in topics_for_selection(
+                definition,
+                self._selected_indices(),
+            )
+            if curve_id in self._displayed_curves[definition.key]
+        )
+        origin, snapshot = self._buffer.snapshot_with_origin(curve_ids)
+        replace_plot_snapshot(
+            self._data_plots[definition.key],
+            origin,
+            snapshot,
+        )
         return True
+
+    def _clear_tab(self, key: str) -> None:
+        """Clear retained and displayed samples for one physical quantity."""
+        curve_ids = tuple(self._displayed_curves[key])
+        self._buffer.clear(curve_ids)
+        data_plot = self._data_plots[key]
+        for curve_id in curve_ids:
+            data_plot.clear_values(curve_id)
+        data_plot.redraw()
+
+    def _receipt_time(self) -> float:
+        return self._node.get_clock().now().nanoseconds * 1.0e-9
+
+    def _subscription_qos(self, topic_name: str) -> Any:
+        """Match the QoS fallback policy used by ROS 2 Humble rqt_plot."""
+        qos_profile = QoSProfile(depth=10)
+        publishers = self._node.get_publishers_info_by_topic(topic_name)
+        if not publishers:
+            return qos_profile
+
+        if all(
+            info.qos_profile.reliability
+            == QoSReliabilityPolicy.RELIABLE
+            for info in publishers
+        ):
+            qos_profile.reliability = QoSReliabilityPolicy.RELIABLE
+        else:
+            qos_profile.reliability = QoSReliabilityPolicy.BEST_EFFORT
+
+        if all(
+            info.qos_profile.durability
+            == QoSDurabilityPolicy.TRANSIENT_LOCAL
+            for info in publishers
+        ):
+            qos_profile.durability = QoSDurabilityPolicy.TRANSIENT_LOCAL
+        else:
+            qos_profile.durability = QoSDurabilityPolicy.VOLATILE
+        return qos_profile
 
     def _complete_startup(self) -> None:
         """Finish initial subscriptions, then safely release managed playback."""
@@ -320,7 +483,7 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             )
             return
 
-        if not self._ensure_selected_topics():
+        if not self._collector_is_ready():
             self._ready_poll_count = 0
             return
         if not self._resume_managed_bag:
@@ -334,7 +497,7 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             )
         if (
             not self._resume_client.service_is_ready()
-            or not self._selected_publishers_are_visible()
+            or not self._source_publishers_are_visible()
         ):
             self._ready_poll_count = 0
             return
@@ -356,7 +519,10 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             self._ready_poll_count = 0
 
     def shutdown_plugin(self) -> None:
-        """Release every subscription owned by the embedded plot widgets."""
+        """Stop both GUI timers and release all shared subscriptions."""
         self._startup_timer.stop()
+        self._render_timer.stop()
+        if self._collector is not None:
+            self._collector.close()
         for plot_widget in self._plot_widgets.values():
-            plot_widget.clean_up_subscribers()
+            plot_widget.enable_timer(False)

@@ -1,9 +1,9 @@
 # imu_visualizer
 
 `imu_visualizer`는 EBIMU의 원본 ROS 2 topic을 하나의 탭형 rqt GUI에서
-비교하는 visualization 전용 package다. 각 탭의 그래프는 stock `rqt_plot`
-widget을 사용한다. 메시지를 변환하거나 재발행하지 않으며 로그 파일도 만들지
-않는다.
+비교하는 visualization 전용 package다. 공유 subscriber 계층이 원본
+message를 받아 PyQtGraph 기반 물리량별 탭에 표시한다. 메시지를 변환하거나
+재발행하지 않으며 로그 파일도 만들지 않는다.
 
 ## 기본 구성
 
@@ -23,8 +23,9 @@ IMU만 선택되며, 다른 IMU는 비교가 필요할 때 추가한다. 따라�
 좌표축에 겹치거나 최상위 창 여러 개를 생성하지 않는다. 각 물리량 탭은 서로 다른
 좌표축이며 선택한 IMU의 해당 성분만 포함한다.
 
-활성 탭은 기본 100ms(10Hz), 숨은 탭은 1000ms(1Hz)마다 갱신한다. 숨은 탭도 수신
-데이터를 1초 단위로 모아 반영하므로 탭을 바꿔도 해당 구간의 이력이 유지된다.
+활성 탭만 기본 100ms(10Hz)마다 그린다. 숨은 탭은 렌더링하지 않지만
+공유 ring buffer는 모든 활성 source의 최근 30초 데이터를 계속 보관한다.
+탭을 바꾸면 해당 탭이 이 buffer snapshot으로 즉시 갱신된다.
 
 ## 의존성 및 빌드
 
@@ -83,7 +84,7 @@ launch는 활성화된 plot group에 필요한 topic 이름과 message type을 R
 
 Managed player에는 runtime config의 `rate`, `loop`, `start_paused`, `delay_sec`와
 `--clock`이 적용된다. player는 내부적으로 일시정지 상태에서 publisher를 먼저
-만든다. GUI가 기본 선택 IMU의 rqt plot 구독을 생성한 뒤, `start_paused: false`이면
+만든다. GUI의 공유 원본-topic 구독이 준비된 뒤 `start_paused: false`이면
 자동으로 재생을 시작한다. 이 순서로 짧은 bag의 시작 부분이 GUI 준비 전에 지나가는
 문제를 막는다.
 
@@ -129,13 +130,13 @@ plots:
   battery_voltage: true
 render:
   refresh_interval_ms: 100
-  hidden_refresh_interval_ms: 1000
+  history_seconds: 30.0
 ```
 
-`refresh_interval_ms`는 현재 보이는 탭의 갱신 주기이고,
-`hidden_refresh_interval_ms`는 숨은 탭의 갱신 주기다. 단위는 밀리초이며 숨은 탭의
-값은 보이는 탭의 값보다 작게 설정할 수 없다. 두 항목을 생략하면 각각 100과 1000을
-사용한다.
+`refresh_interval_ms`는 현재 보이는 탭의 갱신 주기(밀리초)다.
+`history_seconds`는 curve별 ring buffer에 보관할 최근 이력 길이(초)다.
+숨은 탭은 갱신 주기가 없으며 렌더링을 완전히 중지한다. 두 항목을
+생략하면 각각 100과 30.0을 사용한다.
 
 별도 파일은 다음처럼 전달한다.
 
@@ -156,26 +157,26 @@ render:
 `imu_visualizer`에서는 같은 bag player를 또 만들지 말고 외부 재생을 기다리는
 bag runtime 또는 상황에 맞는 live runtime을 사용한다. 반대 구성도 동일하다.
 
-## GUI 선택 방식과 stock rqt_plot 제약
+## GUI 선택 방식과 성능 구조
 
 - 최상위 rqt 창은 하나다.
 - orientation, angular velocity, linear acceleration, magnetic field와 battery는
   각각 별도 탭과 좌표축을 사용한다.
-- IMU 체크박스를 켜거나 끄면 모든 활성 탭에서 그 IMU의 curve가 추가되거나 제거된다.
-- 각 탭에 포함된 stock rqt_plot의 topic 입력과 pause/clear/autoscroll 기능도 그대로
-  사용할 수 있다.
-- `rqt_plot`은 PyQtGraph를 우선 사용한다. 시작 로그의 `IMU plot backend`가
-  `PyQtGraph`인지 확인할 수 있으며, 다른 backend로 fallback하면 경고를 출력한다.
+- IMU 체크박스 선택은 모든 물리량 탭에 공통으로 적용된다.
+  현재 탭의 curve만 즉시 구성하고, 숨은 탭은 사용자가 열 때 선택 상태를 반영한다.
+- curve 126개가 각각 구독하지 않고, IMU별 `/data`, `/mag`, `/battery`를
+  한 번씩만 구독한다. IMU 9개를 모두 쓰면 raw subscription은 최대 27개다.
+- 하나의 message callback에서 필요한 field를 추출해 curve별 30초 ring buffer에
+  분배한다. 갱신할 때 timestamp 전체를 재정렬하지 않는다.
+- 같은 source topic의 timestamp가 직전 값보다 작아지면 bag loop/seek 또는
+  clock epoch 변경으로 판단하고 모든 ring buffer를 비운 뒤 새 구간을 시작한다.
+- 숨은 탭은 ROS 데이터를 보관만 하고 `setData()`를 호출하지 않는다.
+- PyQtGraph의 auto downsampling `peak`와 `clipToView`를 켜서 화면에 필요한
+  구간과 점 수만 그린다.
 
-이 package는 stock `rqt_plot`의 수집 및 시간축 동작을 그대로 사용한다. 따라서
-header stamp가 과거인 bag에서는 x축 offset이 음수로 보일 수 있고, loop 또는
-seek 시 기존 curve와 새 curve가 겹치거나 시간이 역행해 보일 수 있다. 이것은
-IMU 값을 수정한 결과가 아니다.
-
-기본 bag config는 `loop: false`다. 동일 recording을 다시 관찰할 때는 launch를
-재시작하는 방식을 권장한다. 정확한 bag 시작 기준 x축, curve 초기화 또는 반복
-구간 분리가 필요하면 custom plotter가 필요하며 현재 package 범위에는 포함되지
-않는다.
+다운샘플링과 clipping은 x 데이터가 시간순으로 저장된다는 전제를 사용한다.
+따라서 callback은 정상 시간순 message를 정렬 없이 append하고, timestamp 역행
+감지 시 이전 epoch을 즉시 제거한다. IMU 값 자체는 수정하지 않는다.
 
 ## 문제 확인
 

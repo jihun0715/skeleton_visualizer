@@ -24,7 +24,7 @@ PLOT_KEYS = (
 )
 
 DEFAULT_REFRESH_INTERVAL_MS = 100
-DEFAULT_HIDDEN_REFRESH_INTERVAL_MS = 1000
+DEFAULT_HISTORY_SECONDS = 30.0
 
 _TOPIC_PATTERN = re.compile(
     r'^/(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*$'
@@ -214,7 +214,7 @@ def _parse_plots(reader: _Reader, value: Any) -> PlotConfig:
 def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
     key = '$.render'
     mapping = reader.mapping(value, key)
-    allowed = {'refresh_interval_ms', 'hidden_refresh_interval_ms'}
+    allowed = {'refresh_interval_ms', 'history_seconds'}
     reader.keys(mapping, key, allowed, set())
 
     refresh_interval_ms = reader.integer(
@@ -223,23 +223,14 @@ def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
         minimum=16,
         maximum=10000,
     )
-    hidden_refresh_interval_ms = reader.integer(
-        mapping.get(
-            'hidden_refresh_interval_ms',
-            DEFAULT_HIDDEN_REFRESH_INTERVAL_MS,
-        ),
-        f'{key}.hidden_refresh_interval_ms',
-        minimum=16,
-        maximum=60000,
+    history_seconds = reader.number(
+        mapping.get('history_seconds', DEFAULT_HISTORY_SECONDS),
+        f'{key}.history_seconds',
+        strictly_positive=True,
     )
-    if hidden_refresh_interval_ms < refresh_interval_ms:
-        raise reader.error(
-            f'{key}.hidden_refresh_interval_ms',
-            'must be greater than or equal to refresh_interval_ms',
-        )
     return RenderConfig(
         refresh_interval_ms=refresh_interval_ms,
-        hidden_refresh_interval_ms=hidden_refresh_interval_ms,
+        history_seconds=history_seconds,
     )
 
 
