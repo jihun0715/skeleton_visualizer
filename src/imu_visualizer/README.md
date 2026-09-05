@@ -131,12 +131,16 @@ plots:
 render:
   refresh_interval_ms: 100
   history_seconds: 30.0
+  downsampling_factor: 4
 ```
 
 `refresh_interval_ms`는 현재 보이는 탭의 갱신 주기(밀리초)다.
 `history_seconds`는 curve별 ring buffer에 보관할 최근 이력 길이(초)다.
-숨은 탭은 갱신 주기가 없으며 렌더링을 완전히 중지한다. 두 항목을
-생략하면 각각 100과 30.0을 사용한다.
+`downsampling_factor`는 PyQtGraph의 고정 `peak` downsampling factor다.
+`1`이면 점 축소를 하지 않고, 값이 클수록 더 적은 점을 렌더링하는 대신
+시간축 세부 표현이 줄어든다. 허용 범위는 1~10000이고 기본값은 4다.
+숨은 탭은 갱신 주기가 없으며 렌더링을 완전히 중지한다. 세 항목을
+생략하면 각각 100, 30.0, 4를 사용한다.
 
 별도 파일은 다음처럼 전달한다.
 
@@ -171,8 +175,8 @@ bag runtime 또는 상황에 맞는 live runtime을 사용한다. 반대 구성�
 - 같은 source topic의 timestamp가 직전 값보다 작아지면 bag loop/seek 또는
   clock epoch 변경으로 판단하고 모든 ring buffer를 비운 뒤 새 구간을 시작한다.
 - 숨은 탭은 ROS 데이터를 보관만 하고 `setData()`를 호출하지 않는다.
-- PyQtGraph의 auto downsampling `peak`와 `clipToView`를 켜서 화면에 필요한
-  구간과 점 수만 그린다.
+- PyQtGraph의 설정 가능한 고정-factor `peak` downsampling과 `clipToView`를
+  켜서 화면에 필요한 구간과 점 수만 그린다.
 
 다운샘플링과 clipping은 x 데이터가 시간순으로 저장된다는 전제를 사용한다.
 따라서 callback은 정상 시간순 message를 정렬 없이 append하고, timestamp 역행

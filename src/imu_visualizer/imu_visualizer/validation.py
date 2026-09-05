@@ -25,6 +25,7 @@ PLOT_KEYS = (
 
 DEFAULT_REFRESH_INTERVAL_MS = 100
 DEFAULT_HISTORY_SECONDS = 30.0
+DEFAULT_DOWNSAMPLING_FACTOR = 4
 
 _TOPIC_PATTERN = re.compile(
     r'^/(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*$'
@@ -214,7 +215,11 @@ def _parse_plots(reader: _Reader, value: Any) -> PlotConfig:
 def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
     key = '$.render'
     mapping = reader.mapping(value, key)
-    allowed = {'refresh_interval_ms', 'history_seconds'}
+    allowed = {
+        'refresh_interval_ms',
+        'history_seconds',
+        'downsampling_factor',
+    }
     reader.keys(mapping, key, allowed, set())
 
     refresh_interval_ms = reader.integer(
@@ -228,9 +233,19 @@ def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
         f'{key}.history_seconds',
         strictly_positive=True,
     )
+    downsampling_factor = reader.integer(
+        mapping.get(
+            'downsampling_factor',
+            DEFAULT_DOWNSAMPLING_FACTOR,
+        ),
+        f'{key}.downsampling_factor',
+        minimum=1,
+        maximum=10000,
+    )
     return RenderConfig(
         refresh_interval_ms=refresh_interval_ms,
         history_seconds=history_seconds,
+        downsampling_factor=downsampling_factor,
     )
 
 

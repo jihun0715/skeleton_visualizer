@@ -43,6 +43,7 @@ class ProfileValidationTest(unittest.TestCase):
         self.assertEqual(profile.topic_base(4), '/ebimu/imu_4')
         self.assertEqual(profile.render.refresh_interval_ms, 100)
         self.assertEqual(profile.render.history_seconds, 30.0)
+        self.assertEqual(profile.render.downsampling_factor, 4)
         with self.assertRaises(FrozenInstanceError):
             profile.profile_name = 'changed'
 
@@ -51,12 +52,14 @@ class ProfileValidationTest(unittest.TestCase):
         data['render'] = {
             'refresh_interval_ms': 250,
             'history_seconds': 15.5,
+            'downsampling_factor': 8,
         }
 
         profile = parse_profile_config(data, SOURCE)
 
         self.assertEqual(profile.render.refresh_interval_ms, 250)
         self.assertEqual(profile.render.history_seconds, 15.5)
+        self.assertEqual(profile.render.downsampling_factor, 8)
 
     def test_render_settings_are_strict_and_bounded(self) -> None:
         cases = (
@@ -65,6 +68,9 @@ class ProfileValidationTest(unittest.TestCase):
             ('history_seconds', True, '$.render.history_seconds'),
             ('history_seconds', 0.0, '$.render.history_seconds'),
             ('history_seconds', float('inf'), '$.render.history_seconds'),
+            ('downsampling_factor', True, '$.render.downsampling_factor'),
+            ('downsampling_factor', 0, '$.render.downsampling_factor'),
+            ('downsampling_factor', 10001, '$.render.downsampling_factor'),
         )
         for key, value, expected_key in cases:
             with self.subTest(key=key, value=value):
@@ -224,6 +230,7 @@ class ProfileLoaderTest(unittest.TestCase):
         self.assertEqual(profile.imu_indices, tuple(range(9)))
         self.assertEqual(profile.render.refresh_interval_ms, 100)
         self.assertEqual(profile.render.history_seconds, 30.0)
+        self.assertEqual(profile.render.downsampling_factor, 4)
 
     def test_invalid_yaml_reports_root_and_line(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

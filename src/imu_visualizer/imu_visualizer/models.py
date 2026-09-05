@@ -41,10 +41,11 @@ class PlotConfig:
 
 @dataclass(frozen=True)
 class RenderConfig:
-    """Visible-tab refresh period and retained sample history."""
+    """Visible-tab refresh, history, and plot downsampling settings."""
 
     refresh_interval_ms: int
     history_seconds: float
+    downsampling_factor: int
 
 
 @dataclass(frozen=True)

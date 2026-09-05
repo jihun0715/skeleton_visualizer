@@ -449,17 +449,18 @@ class RenderingPipelineTest(unittest.TestCase):
     def test_pyqtgraph_peak_downsampling_and_clipping_are_enabled(self):
         data_plot = FakePyQtGraphDataPlot()
 
-        enabled = enable_pyqtgraph_performance(data_plot)
+        enabled = enable_pyqtgraph_performance(data_plot, 8)
 
         self.assertTrue(enabled)
         self.assertEqual(
             data_plot.plot_item.downsampling_calls,
-            [{'auto': True, 'mode': 'peak'}],
+            [{'ds': 8, 'auto': False, 'mode': 'peak'}],
         )
         self.assertEqual(data_plot.plot_item.clip_calls, [True])
         self.assertFalse(
             enable_pyqtgraph_performance(
-                FakePyQtGraphDataPlot(title='MatPlot')
+                FakePyQtGraphDataPlot(title='MatPlot'),
+                8,
             )
         )
 

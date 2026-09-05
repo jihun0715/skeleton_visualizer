@@ -65,6 +65,7 @@ plots: {
 render:
   refresh_interval_ms: 100
   history_seconds: 30.0
+  downsampling_factor: 4
 ~~~
 
 - `imu_indices`는 0~8 범위의 중복 없는 정수 목록이어야 한다.
@@ -74,6 +75,7 @@ render:
 - config 변경은 재실행으로 반영하며 hot reload는 지원하지 않는다.
 - 활성 탭의 기본 갱신 주기는 `refresh_interval_ms: 100`이다.
 - curve별 기본 보관 구간은 `history_seconds: 30.0`이며 숨은 탭은 렌더링하지 않는다.
+- `downsampling_factor`는 1~10000의 정수이며 기본값은 4다.
 
 ## 6. live/bag runtime과 launch 흐름
 
@@ -113,7 +115,7 @@ render:
 - 현재 보이는 탭만 `refresh_interval_ms`마다 snapshot을 그리고 숨은 탭은
   `setData()`를 호출하지 않는다.
 - 탭 전환 시 새로 보이는 탭을 현재 ring buffer snapshot으로 즉시 갱신한다.
-- PyQtGraph의 automatic downsampling은 `peak` mode로 피크를 보존하고,
+- PyQtGraph는 `downsampling_factor`의 고정 factor와 `peak` mode를 사용하고,
   `clipToView`로 현재 x축 범위 밖의 점을 그리지 않는다.
 - downsampling과 clipping의 오름차순 x축 전제는 in-order append와 rollback clear로 유지한다.
 

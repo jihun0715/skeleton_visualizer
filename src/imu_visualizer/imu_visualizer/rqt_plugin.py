@@ -115,14 +115,21 @@ def replace_plot_snapshot(
     data_plot.redraw()
 
 
-def enable_pyqtgraph_performance(data_plot: Any) -> bool:
-    """Enable view-aware peak downsampling on Humble's PyQtGraph backend."""
+def enable_pyqtgraph_performance(
+    data_plot: Any,
+    downsampling_factor: int,
+) -> bool:
+    """Enable configured peak downsampling on Humble's PyQtGraph backend."""
     if data_plot.getTitle() != 'PyQtGraph':
         return False
     try:
         backend = data_plot._data_plot_widget
         plot_item = backend._plot_widget.getPlotItem()
-        plot_item.setDownsampling(auto=True, mode='peak')
+        plot_item.setDownsampling(
+            ds=downsampling_factor,
+            auto=False,
+            mode='peak',
+        )
         plot_item.setClipToView(True)
     except (AttributeError, RuntimeError, TypeError):
         return False
@@ -291,7 +298,10 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             )
             self._plot_backend_titles.append(data_plot.getTitle())
             self._downsampling_states.append(
-                enable_pyqtgraph_performance(data_plot)
+                enable_pyqtgraph_performance(
+                    data_plot,
+                    self._profile.render.downsampling_factor,
+                )
             )
             self._plot_widgets[definition.key] = plot_widget
             self._data_plots[definition.key] = data_plot
@@ -315,6 +325,8 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             f'{len(required_topics(self._profile))}; history: '
             f'{self._profile.render.history_seconds:g} s; active refresh: '
             f'{self._profile.render.refresh_interval_ms} ms; '
+            f'downsampling factor: '
+            f'{self._profile.render.downsampling_factor}; '
             'hidden rendering: disabled'
         )
         if backend_titles != [self._PREFERRED_BACKEND_TITLE]:
