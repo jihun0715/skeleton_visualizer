@@ -4,13 +4,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 WORKSPACE_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
-PACKAGE_NAME="skeleton_visualizer"
 
 usage() {
   cat <<'USAGE'
 Usage: build.sh [--help]
 
-Build only the skeleton_visualizer package in this workspace.
+Build every ROS 2 package discovered under this workspace's src directory.
 The system ROS 2 environment must already be sourced.
 USAGE
 }
@@ -43,9 +42,9 @@ if ! command -v colcon >/dev/null 2>&1; then
   fail "colcon was not found in PATH; install/source the ROS 2 development tools first"
 fi
 
-if [[ ! -f "${WORKSPACE_ROOT}/src/${PACKAGE_NAME}/package.xml" ]]; then
-  fail "package.xml not found under ${WORKSPACE_ROOT}/src/${PACKAGE_NAME}"
+if [[ ! -d "${WORKSPACE_ROOT}/src" ]]; then
+  fail "source directory not found: ${WORKSPACE_ROOT}/src"
 fi
 
 cd -- "${WORKSPACE_ROOT}"
-exec colcon build --symlink-install --packages-select "${PACKAGE_NAME}"
+exec colcon build --symlink-install

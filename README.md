@@ -1,11 +1,18 @@
-# skeleton_visualizer ROS 2 workspace
+# soccer_ws ROS 2 visualization workspace
 
-NOKOV 모션 캡처가 발행하는 여러 `geometry_msgs/msg/PoseStamped` 토픽을 구독하고, 설정된 점과 뼈 연결을 `visualization_msgs/msg/MarkerArray`로 만들어 RViz2에 표시하는 ROS 2 workspace입니다.
+NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`으로
+확인하는 ROS 2 workspace입니다.
 
-이 저장소의 범위는 **모캡 스켈레톤 시각화**입니다. IMU 융합, 자세 추론, GT 동기화·저장, 해부학적 관절 중심 보정은 포함하지 않습니다. 현재 graph는 디버깅용 연결이므로 실제 움직임과 대조한 뒤 GT 용도로 사용해야 합니다.
+`skeleton_visualizer`는 여러 `geometry_msgs/msg/PoseStamped` 토픽을 받아
+설정된 뼈 연결을 `visualization_msgs/msg/MarkerArray`로 만들고,
+`imu_visualizer`는 EBIMU 원본 토픽을 물리량별 `rqt_plot` 창으로 엽니다.
+두 package 모두 시각화 전용이며 IMU 융합, 자세 추론이나 원본 데이터 변경은
+수행하지 않습니다.
 
-- 상세 사용 및 설정 참고서: [`src/skeleton_visualizer/README.md`](src/skeleton_visualizer/README.md)
-- 구현 계획과 설계 근거: [`docs/skeleton_visualizer_plan.md`](docs/skeleton_visualizer_plan.md)
+- skeleton 상세 문서: [`src/skeleton_visualizer/README.md`](src/skeleton_visualizer/README.md)
+- IMU 상세 문서: [`src/imu_visualizer/README.md`](src/imu_visualizer/README.md)
+- 구현 계획: [`docs/skeleton_visualizer_plan.md`](docs/skeleton_visualizer_plan.md),
+  [`docs/imu_visualizer_plan.md`](docs/imu_visualizer_plan.md)
 - 라이선스: [MIT](LICENSE)
 
 ## 핵심 동작
@@ -39,21 +46,23 @@ NOKOV PoseStamped topics
 
 ```text
 soccer_ws/
-├── docs/skeleton_visualizer_plan.md
+├── docs/
+│   ├── skeleton_visualizer_plan.md
+│   └── imu_visualizer_plan.md
 ├── scripts/
 │   ├── build.sh
-│   └── start_skeleton_visualizer.sh
-└── src/skeleton_visualizer/
-    ├── config/profiles/
-    │   ├── body0_dynamic.yaml
-    │   └── body0_static.yaml
-    ├── config/runtime/
-    │   ├── live.yaml
-    │   └── bag.yaml
-    ├── launch/skeleton_visualizer.launch.py
-    ├── rviz/skeleton_visualizer.rviz
+│   ├── start_skeleton_visualizer.sh
+│   └── start_imu_visualizer.sh
+└── src/
     ├── skeleton_visualizer/
-    └── test/
+    │   ├── config/
+    │   ├── launch/
+    │   ├── rviz/
+    │   └── skeleton_visualizer/
+    └── imu_visualizer/
+        ├── config/
+        ├── launch/
+        └── imu_visualizer/
 ```
 
 ## 요구 환경
@@ -68,10 +77,10 @@ colcon --help
 
 필요한 주요 ROS package는 다음과 같습니다.
 
-- `rclpy`, `geometry_msgs`, `visualization_msgs`
+- `rclpy`, `geometry_msgs`, `visualization_msgs`, `sensor_msgs`
 - `tf2_ros`, `tf2_ros_py`
 - `launch`, `launch_ros`, `ament_index_python`
-- `ros2bag`, `rosgraph_msgs`, `rviz2`
+- `ros2bag`, `rosgraph_msgs`, `rviz2`, `rqt_plot`
 - `python3-yaml`, `colcon`
 
 시스템 ROS 환경을 source한 다음 dependency를 설치합니다. 아래 `humble`은 예시이며 NUC에 설치된 배포판 이름으로 바꾸십시오.
@@ -84,7 +93,7 @@ rosdep install --from-paths src --ignore-src -r -y
 
 `build.sh`는 dependency를 설치하거나 기존 `build/`, `install/`, `log/`를 삭제하지 않습니다.
 
-## 빠른 시작: live 토픽
+## 빠른 시작: skeleton live 토픽
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -108,6 +117,21 @@ cd /path/to/soccer_ws
 ```
 
 여기서 `body0_static`은 NOKOV 토픽 이름의 profile입니다. ROS의 `/tf_static`을 의미하지 않습니다.
+
+## 빠른 시작: IMU live 토픽
+
+기본 profile은 `/ebimu/imu_0`부터 `/ebimu/imu_8`까지의 data, mag, battery를
+물리량별 5개 `rqt_plot` 창에서 비교합니다.
+
+```bash
+source /opt/ros/humble/setup.bash
+cd /path/to/soccer_ws
+./scripts/build.sh
+./scripts/start_imu_visualizer.sh
+```
+
+사용할 IMU 번호와 plot 그룹, live/bag 실행법은
+[IMU package 문서](src/imu_visualizer/README.md)를 참고하십시오.
 
 ## rosbag 재생
 
@@ -170,15 +194,16 @@ ros2 service call /rosbag2_player/resume std_srvs/srv/Trigger "{}"
 ./scripts/build.sh
 ```
 
-다음을 검사한 뒤 workspace root에서 지정된 package만 빌드합니다.
+다음을 검사한 뒤 workspace root에서 `src` 아래에 발견되는 모든 ROS package를
+한 번에 빌드합니다.
 
 ```bash
-colcon build --symlink-install --packages-select skeleton_visualizer
+colcon build --symlink-install
 ```
 
 - `ROS_DISTRO`가 설정되어 있는가
 - `colcon`을 `PATH`에서 찾을 수 있는가
-- `src/skeleton_visualizer/package.xml`이 존재하는가
+- workspace의 `src` 디렉터리가 존재하는가
 
 ### start_skeleton_visualizer.sh
 
@@ -198,6 +223,20 @@ colcon build --symlink-install --packages-select skeleton_visualizer
 ```bash
 ./scripts/start_skeleton_visualizer.sh --help
 ```
+
+### start_imu_visualizer.sh
+
+```text
+--runtime live|bag
+--profile all_imus
+--profile-config PATH
+--runtime-config PATH
+--bag PATH
+```
+
+기본값은 `live`, `all_imus`입니다. `--bag`은 `--runtime bag`과 함께 사용하며,
+지정한 bag은 launch가 직접 재생합니다. 세부 동작과 사용자 profile 예시는
+[IMU package 문서](src/imu_visualizer/README.md)를 참고하십시오.
 
 ## 설정 파일 교체
 
@@ -280,7 +319,7 @@ XINGYING의 VRPN Unit을 meter로 바꿨다면 graph도 `meter`로 바꿔야 합
 ```bash
 source /opt/ros/humble/setup.bash
 cd /path/to/soccer_ws
-colcon build --symlink-install --packages-select skeleton_visualizer
+colcon build --symlink-install
 source install/setup.bash
 
 ros2 launch skeleton_visualizer skeleton_visualizer.launch.py \
@@ -310,14 +349,14 @@ ros2 run skeleton_visualizer skeleton_visualizer --ros-args \
 
 ## 테스트
 
-ROS 2가 설치된 NUC에서 전체 package test를 실행합니다.
+ROS 2가 설치된 NUC에서 workspace 전체 package test를 실행합니다.
 
 ```bash
 source /opt/ros/humble/setup.bash
 cd /path/to/soccer_ws
 ./scripts/build.sh
 source install/setup.bash
-colcon test --packages-select skeleton_visualizer --event-handlers console_direct+
+colcon test --event-handlers console_direct+
 colcon test-result --verbose
 ```
 
@@ -326,7 +365,9 @@ shell wrapper만 빠르게 검사하려면 다음을 사용할 수 있습니다.
 ```bash
 bash -n scripts/build.sh
 bash -n scripts/start_skeleton_visualizer.sh
+bash -n scripts/start_imu_visualizer.sh
 python3 -m unittest src/skeleton_visualizer/test/test_scripts.py -v
+python3 -m unittest src/imu_visualizer/test/test_scripts.py -v
 ```
 
 ## 현재 검증 경계
@@ -334,6 +375,7 @@ python3 -m unittest src/skeleton_visualizer/test/test_scripts.py -v
 개발 Mac은 Apple Silicon macOS이며 ROS 2, `colcon`, `rclpy`, RViz2가 설치되어 있지 않습니다. Mac에서는 다음 항목을 검증했습니다.
 
 - Python의 ROS 비의존 config/cache/time 로직
+- IMU profile/runtime 검증, topic/curve 구성과 readiness helper
 - YAML 구조와 `package.xml` 정적 검사
 - launch 파일 Python 문법과 Python style/docstring 검사
 - shell 문법, 인자 검증과 fake command 기반 wrapper test
@@ -342,13 +384,14 @@ python3 -m unittest src/skeleton_visualizer/test/test_scripts.py -v
 
 headless 종단 간 검사에서는 `frame_id=world`, `position.x=1000`인 synthetic millimeter pose를 발행했고, 출력 node marker가 `points[0].x=1.0` meter인지 확인했습니다.
 
-다음 항목은 실제 NUC와 NOKOV 입력에서 반드시 확인해야 합니다.
+다음 항목은 실제 NUC와 센서 입력에서 반드시 확인해야 합니다.
 
 - 실제 NOKOV PoseStamped 타입·QoS·rate·frame·timestamp
 - live/bag subscription과 `/clock`
 - exact-stamp TF lookup과 `world -> mocap_origin`
 - MarkerArray 및 RViz2 표시
 - rosbag seek, loop, pause와 장시간 메모리 사용량
+- IMU 0~8의 실제 토픽 타입과 stock `rqt_plot` 5개 창의 GUI 부하
 
 ## 빠른 문제 해결
 
@@ -358,6 +401,7 @@ headless 종단 간 검사에서는 `frame_id=world`, `position.x=1000`인 synth
 - bag mode가 `/clock`을 기다림: `ros2 bag play ... --clock`인지 확인합니다.
 - RViz에 아무것도 없음: 입력 토픽, `header.frame_id`, TF edge, fixed frame과 marker topic을 확인합니다.
 - skeleton 크기가 비정상: XINGYING VRPN Unit과 `input_position_unit`이 일치하는지 확인합니다.
+- IMU 창이 열리기 전에 종료됨: readiness 오류에 표시된 누락 topic/type과 실제 publisher를 확인합니다.
 - 일부 뼈만 없음: endpoint 한쪽이 stale이거나 두 pose timestamp 차이가 `max_endpoint_skew_sec`보다 큰지 확인합니다.
 - duplicate publisher 경고: live source와 bag replay를 동시에 발행하지 말고 `/clock` publisher도 하나만 유지합니다.
 

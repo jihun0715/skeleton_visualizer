@@ -138,8 +138,6 @@ class ScriptTestCase(unittest.TestCase):
                 "overlay=",
                 "arg=build",
                 "arg=--symlink-install",
-                "arg=--packages-select",
-                "arg=skeleton_visualizer",
             ],
         )
 

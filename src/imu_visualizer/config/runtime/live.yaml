@@ -1,0 +1,7 @@
+schema_version: 1
+mode: live
+
+# Live publishers use wall time. The readiness gate waits for every source
+# topic/type needed by the enabled plot groups before any rqt_plot window opens.
+use_sim_time: false
+topic_wait_timeout_sec: 10.0
