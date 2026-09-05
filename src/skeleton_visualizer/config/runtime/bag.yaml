@@ -8,7 +8,7 @@ clock_start_timeout_sec: 5.0
 # Safe default: the package does not start an unspecified bag. Set an absolute
 # path and play_from_launch=true only when launch should own `ros2 bag play`.
 bag:
-  play_from_launch: false
+  play_from_launch: true
   path: ""
   rate: 1.0
   # A visualization session must remain inspectable even for a short capture.
