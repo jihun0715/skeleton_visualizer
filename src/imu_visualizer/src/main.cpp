@@ -311,7 +311,7 @@ void resumeManagedBag(
     }
   }
 
-  const auto future = client->async_send_request(
+  auto future = client->async_send_request(
     std::make_shared<rosbag2_interfaces::srv::Resume::Request>());
   const auto remaining = deadline - std::chrono::steady_clock::now();
   if (remaining <= std::chrono::steady_clock::duration::zero() ||

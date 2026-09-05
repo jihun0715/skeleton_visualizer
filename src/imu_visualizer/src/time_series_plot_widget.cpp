@@ -526,6 +526,7 @@ void TimeSeriesPlotWidget::showEvent(QShowEvent * event)
 
 void TimeSeriesPlotWidget::assertGuiThread(const char * function_name) const
 {
+  Q_UNUSED(function_name);
   Q_ASSERT_X(
     QThread::currentThread() == thread(),
     function_name,
