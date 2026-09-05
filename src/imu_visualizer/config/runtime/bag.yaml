@@ -8,7 +8,7 @@ topic_wait_timeout_sec: 10.0
 bag:
   # Safe default: a bag player is expected to be started externally unless a
   # path is supplied with the wrapper or this block is explicitly changed.
-  play_from_launch: false
+  play_from_launch: true
   path: ""
   rate: 1.0
   loop: false
