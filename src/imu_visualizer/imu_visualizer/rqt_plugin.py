@@ -120,6 +120,7 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
     _RESUME_SERVICE = '/rosbag2_player/resume'
     _STARTUP_POLL_MS = 200
     _READY_POLLS_BEFORE_RESUME = 5
+    _PREFERRED_BACKEND_TITLE = 'PyQtGraph'
 
     def __init__(self, context: Any) -> None:
         if _GUI_IMPORT_ERROR is not None:
@@ -134,6 +135,7 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
         self._profile = self._load_profile()
         self._tab_definitions = build_tab_definitions(self._profile)
         self._plot_widgets: dict[str, Any] = {}
+        self._plot_backend_titles = []
         self._checkboxes: dict[int, Any] = {}
         self._resume_client = None
         self._resume_future = None
@@ -152,6 +154,9 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
         self._tabs.setObjectName('imuPlotTabs')
         root_layout.addWidget(self._tabs)
         self._create_plot_tabs()
+        self._tabs.currentChanged.connect(self._on_current_tab_changed)
+        self._on_current_tab_changed(self._tabs.currentIndex())
+        self._report_plot_backends()
         self._create_imu_selector(selector_layout)
 
         context.add_widget(self._widget)
@@ -192,6 +197,9 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
                 initial_topics=(),
                 start_paused=False,
             )
+            plot_widget._redraw_interval = (
+                self._profile.render.hidden_refresh_interval_ms
+            )
             plot_widget.setObjectName(f'imuPlot_{definition.key}')
             data_plot = DataPlot(plot_widget)
             data_plot.set_autoscale(x=False)
@@ -200,8 +208,38 @@ class ImuVisualizerPlugin(Plugin):  # type: ignore[misc]
             )
             data_plot.set_xlim([0.0, 10.0])
             plot_widget.switch_data_plot_widget(data_plot)
+            self._plot_backend_titles.append(data_plot.getTitle())
             self._plot_widgets[definition.key] = plot_widget
             self._tabs.addTab(plot_widget, definition.title)
+
+    def _on_current_tab_changed(self, current_index: int) -> None:
+        """Render the visible tab frequently and batch updates for hidden tabs."""
+        for tab_index in range(self._tabs.count()):
+            plot_widget = self._tabs.widget(tab_index)
+            if tab_index == current_index:
+                interval_ms = self._profile.render.refresh_interval_ms
+            else:
+                interval_ms = self._profile.render.hidden_refresh_interval_ms
+            plot_widget._redraw_interval = interval_ms
+
+            # Restart only running plots. A user-paused tab must stay paused.
+            if plot_widget._rosdata and not plot_widget.pause_button.isChecked():
+                plot_widget.enable_timer(True)
+
+    def _report_plot_backends(self) -> None:
+        backend_titles = sorted(set(self._plot_backend_titles))
+        rendered_titles = ', '.join(backend_titles)
+        self._node.get_logger().info(
+            'IMU plot backend: '
+            f'{rendered_titles}; visible refresh '
+            f'{self._profile.render.refresh_interval_ms} ms; hidden refresh '
+            f'{self._profile.render.hidden_refresh_interval_ms} ms'
+        )
+        if backend_titles != [self._PREFERRED_BACKEND_TITLE]:
+            self._node.get_logger().warning(
+                'PyQtGraph backend is unavailable; rqt_plot selected '
+                f'{rendered_titles}, which may use substantially more CPU'
+            )
 
     def _create_imu_selector(self, selector_layout: Any) -> None:
         for index in self._profile.imu_indices:

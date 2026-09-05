@@ -152,6 +152,10 @@ class DashboardModelTest(unittest.TestCase):
         registration = package_root_xml.find('./export/rqt_gui')
         self.assertIsNotNone(registration)
         self.assertEqual(registration.attrib['plugin'], '${prefix}/plugin.xml')
+        dependencies = {
+            element.text for element in package_root_xml.findall('exec_depend')
+        }
+        self.assertIn('python3-pyqtgraph', dependencies)
 
 
 class FakeTimer:
@@ -210,6 +214,85 @@ class FakeNode:
 
     def get_logger(self):
         return self.logger
+
+
+class FakePauseButton:
+    def __init__(self, paused=False):
+        self.paused = paused
+
+    def isChecked(self):
+        return self.paused
+
+
+class FakePlotWidget:
+    def __init__(self, *, subscribed=True, paused=False):
+        self._redraw_interval = 40
+        self._rosdata = {'curve': object()} if subscribed else {}
+        self.pause_button = FakePauseButton(paused)
+        self.enable_calls = []
+
+    def enable_timer(self, enabled=True):
+        self.enable_calls.append(enabled)
+
+
+class FakeTabs:
+    def __init__(self, widgets):
+        self.widgets = widgets
+
+    def count(self):
+        return len(self.widgets)
+
+    def widget(self, index):
+        return self.widgets[index]
+
+
+class RefreshSchedulingTest(unittest.TestCase):
+    def test_current_tab_is_fast_and_hidden_tabs_batch_updates(self):
+        widgets = [FakePlotWidget() for _ in range(3)]
+        plugin = object.__new__(ImuVisualizerPlugin)
+        plugin._profile = make_profile((0,))
+        plugin._tabs = FakeTabs(widgets)
+
+        plugin._on_current_tab_changed(1)
+
+        self.assertEqual(
+            [widget._redraw_interval for widget in widgets],
+            [1000, 100, 1000],
+        )
+        self.assertEqual(
+            [widget.enable_calls for widget in widgets],
+            [[True], [True], [True]],
+        )
+
+    def test_empty_or_user_paused_tabs_are_not_restarted(self):
+        widgets = [
+            FakePlotWidget(subscribed=False),
+            FakePlotWidget(paused=True),
+        ]
+        plugin = object.__new__(ImuVisualizerPlugin)
+        plugin._profile = make_profile((0,))
+        plugin._tabs = FakeTabs(widgets)
+
+        plugin._on_current_tab_changed(0)
+
+        self.assertEqual([widget.enable_calls for widget in widgets], [[], []])
+
+    def test_backend_report_warns_only_for_fallback(self):
+        plugin = object.__new__(ImuVisualizerPlugin)
+        plugin._profile = make_profile((0,))
+        plugin._node = FakeNode(FakeLogger())
+        plugin._plot_backend_titles = ['PyQtGraph'] * 5
+
+        plugin._report_plot_backends()
+
+        self.assertEqual(len(plugin._node.logger.info_messages), 1)
+        self.assertEqual(plugin._node.logger.warning_messages, [])
+
+        plugin._plot_backend_titles = ['MatPlot'] * 5
+        plugin._report_plot_backends()
+
+        self.assertEqual(len(plugin._node.logger.warning_messages), 1)
+        self.assertIn('MatPlot', plugin._node.logger.warning_messages[0])
 
 
 class ManagedBagStartupTest(unittest.TestCase):

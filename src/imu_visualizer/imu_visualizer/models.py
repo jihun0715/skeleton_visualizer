@@ -40,6 +40,14 @@ class PlotConfig:
 
 
 @dataclass(frozen=True)
+class RenderConfig:
+    """Refresh periods for visible and hidden plot tabs."""
+
+    refresh_interval_ms: int
+    hidden_refresh_interval_ms: int
+
+
+@dataclass(frozen=True)
 class ImuProfileConfig:
     """Validated IMU selection and plot profile."""
 
@@ -48,6 +56,7 @@ class ImuProfileConfig:
     imu_indices: Tuple[int, ...]
     topic_prefix: str
     plots: PlotConfig
+    render: RenderConfig
 
     def topic_base(self, index: int) -> str:
         """Expand the validated topic template for one configured IMU."""

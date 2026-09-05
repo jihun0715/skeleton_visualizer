@@ -81,7 +81,7 @@ colcon --help
 - `tf2_ros`, `tf2_ros_py`
 - `launch`, `launch_ros`, `ament_index_python`
 - `ros2bag`, `rosbag2_interfaces`, `rosgraph_msgs`, `rviz2`
-- `rqt_gui`, `rqt_gui_py`, `rqt_plot`, `python_qt_binding`
+- `rqt_gui`, `rqt_gui_py`, `rqt_plot`, `python_qt_binding`, `python3-pyqtgraph`
 - `python3-yaml`, `colcon`
 
 시스템 ROS 환경을 source한 다음 dependency를 설치합니다. 아래 `humble`은 예시이며 NUC에 설치된 배포판 이름으로 바꾸십시오.

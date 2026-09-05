@@ -60,6 +60,9 @@ plots: {
   orientation: true, angular_velocity: true, linear_acceleration: true,
   magnetic_field: true, battery_voltage: true
 }
+render:
+  refresh_interval_ms: 100
+  hidden_refresh_interval_ms: 1000
 ~~~
 
 - `imu_indices`는 0~8 범위의 중복 없는 정수 목록이어야 한다.
@@ -67,6 +70,8 @@ plots: {
 - `topic_prefix`는 absolute ROS topic이고 `{index}` placeholder를 정확히 하나 포함해야 한다.
 - 알려진 plot key만 허용하며 오타와 알 수 없는 key는 config 오류로 거부한다.
 - config 변경은 재실행으로 반영하며 hot reload는 지원하지 않는다.
+- 활성 탭은 기본 100ms, 숨은 탭은 기본 1000ms 단위로 갱신한다.
+- 두 갱신 주기는 profile의 `render`에서 조절하고 숨은 탭은 활성 탭보다 빠를 수 없다.
 
 ## 6. live/bag runtime과 launch 흐름
 
@@ -98,6 +103,8 @@ plots: {
 
 - Humble `rqt_plot`은 시작 시 initial topic을 한 번만 resolve하므로 readiness 뒤에 GUI를 만든다.
 - stock standalone 한 개는 좌표축 하나뿐이므로 dashboard가 PlotWidget을 탭별로 분리한다.
+- PyQtGraph를 실행 의존성으로 제공하고 실제 선택 backend를 시작 로그에 남긴다.
+- 현재 탭만 빠르게 그리고 숨은 탭은 데이터를 모아 1Hz로 반영해 렌더링 부하를 줄인다.
 - header가 있는 IMU의 x축은 stock rqt_plot이 `header.stamp - process 시작 wall time`으로 정한다.
 - 오래된 bag은 음수 offset, loop/seek는 curve 중첩이나 역행을 보일 수 있다.
 - 기본 bag profile은 `loop: false`로 두고 반복 관찰은 launch 재시작을 권장한다.

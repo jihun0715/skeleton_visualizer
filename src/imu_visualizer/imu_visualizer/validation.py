@@ -9,6 +9,7 @@ from .models import (
     BagConfig,
     ImuProfileConfig,
     PlotConfig,
+    RenderConfig,
     RuntimeConfig,
     RuntimeMode,
 )
@@ -21,6 +22,9 @@ PLOT_KEYS = (
     'magnetic_field',
     'battery_voltage',
 )
+
+DEFAULT_REFRESH_INTERVAL_MS = 100
+DEFAULT_HIDDEN_REFRESH_INTERVAL_MS = 1000
 
 _TOPIC_PATTERN = re.compile(
     r'^/(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*$'
@@ -134,14 +138,15 @@ def parse_profile_config(data: Any, source: Path) -> ImuProfileConfig:
     """Validate decoded YAML data as an IMU plotting profile."""
     reader = _Reader(source)
     root = reader.mapping(data, '$')
-    fields = {
+    required = {
         'schema_version',
         'profile_name',
         'imu_indices',
         'topic_prefix',
         'plots',
     }
-    reader.keys(root, '$', fields, fields)
+    allowed = required | {'render'}
+    reader.keys(root, '$', allowed, required)
 
     schema_version = reader.integer(root['schema_version'], '$.schema_version')
     if schema_version != 1:
@@ -150,12 +155,14 @@ def parse_profile_config(data: Any, source: Path) -> ImuProfileConfig:
     indices = _parse_imu_indices(reader, root['imu_indices'])
     topic_prefix = _parse_topic_prefix(reader, root['topic_prefix'])
     plots = _parse_plots(reader, root['plots'])
+    render = _parse_render(reader, root.get('render', {}))
     return ImuProfileConfig(
         schema_version=schema_version,
         profile_name=reader.string(root['profile_name'], '$.profile_name'),
         imu_indices=indices,
         topic_prefix=topic_prefix,
         plots=plots,
+        render=render,
     )
 
 
@@ -202,6 +209,38 @@ def _parse_plots(reader: _Reader, value: Any) -> PlotConfig:
     if not any(settings.values()):
         raise reader.error(key, 'at least one plot must be enabled')
     return PlotConfig(**settings)
+
+
+def _parse_render(reader: _Reader, value: Any) -> RenderConfig:
+    key = '$.render'
+    mapping = reader.mapping(value, key)
+    allowed = {'refresh_interval_ms', 'hidden_refresh_interval_ms'}
+    reader.keys(mapping, key, allowed, set())
+
+    refresh_interval_ms = reader.integer(
+        mapping.get('refresh_interval_ms', DEFAULT_REFRESH_INTERVAL_MS),
+        f'{key}.refresh_interval_ms',
+        minimum=16,
+        maximum=10000,
+    )
+    hidden_refresh_interval_ms = reader.integer(
+        mapping.get(
+            'hidden_refresh_interval_ms',
+            DEFAULT_HIDDEN_REFRESH_INTERVAL_MS,
+        ),
+        f'{key}.hidden_refresh_interval_ms',
+        minimum=16,
+        maximum=60000,
+    )
+    if hidden_refresh_interval_ms < refresh_interval_ms:
+        raise reader.error(
+            f'{key}.hidden_refresh_interval_ms',
+            'must be greater than or equal to refresh_interval_ms',
+        )
+    return RenderConfig(
+        refresh_interval_ms=refresh_interval_ms,
+        hidden_refresh_interval_ms=hidden_refresh_interval_ms,
+    )
 
 
 def parse_runtime_config(data: Any, source: Path) -> RuntimeConfig:

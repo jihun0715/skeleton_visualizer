@@ -23,6 +23,9 @@ IMU만 선택되며, 다른 IMU는 비교가 필요할 때 추가한다. 따라�
 좌표축에 겹치거나 최상위 창 여러 개를 생성하지 않는다. 각 물리량 탭은 서로 다른
 좌표축이며 선택한 IMU의 해당 성분만 포함한다.
 
+활성 탭은 기본 100ms(10Hz), 숨은 탭은 1000ms(1Hz)마다 갱신한다. 숨은 탭도 수신
+데이터를 1초 단위로 모아 반영하므로 탭을 바꿔도 해당 구간의 이력이 유지된다.
+
 ## 의존성 및 빌드
 
 시스템 ROS 2 환경을 먼저 source한 뒤 workspace 공용 script를 실행한다.
@@ -91,8 +94,9 @@ Managed player에는 runtime config의 `rate`, `loop`, `start_paused`, `delay_se
 ros2 service call /rosbag2_player/resume rosbag2_interfaces/srv/Resume "{}"
 ```
 
-기본 bag profile은 `play_from_launch: false`, `loop: false`이므로 path override
-없이 사용하면 이미 외부에서 실행 중인 player를 기다리는 external bag 방식이다.
+`play_from_launch: false`이면 path override 없이 이미 외부에서 실행 중인 player를
+기다리는 external bag 방식이다. `play_from_launch: true`이고 `path`가 유효하면
+`--bag`을 생략해도 launch가 해당 bag을 직접 재생한다.
 
 ```bash
 ./scripts/start_imu_visualizer.sh --runtime bag
@@ -123,7 +127,15 @@ plots:
   linear_acceleration: true
   magnetic_field: true
   battery_voltage: true
+render:
+  refresh_interval_ms: 100
+  hidden_refresh_interval_ms: 1000
 ```
+
+`refresh_interval_ms`는 현재 보이는 탭의 갱신 주기이고,
+`hidden_refresh_interval_ms`는 숨은 탭의 갱신 주기다. 단위는 밀리초이며 숨은 탭의
+값은 보이는 탭의 값보다 작게 설정할 수 없다. 두 항목을 생략하면 각각 100과 1000을
+사용한다.
 
 별도 파일은 다음처럼 전달한다.
 
@@ -152,6 +164,8 @@ bag runtime 또는 상황에 맞는 live runtime을 사용한다. 반대 구성�
 - IMU 체크박스를 켜거나 끄면 모든 활성 탭에서 그 IMU의 curve가 추가되거나 제거된다.
 - 각 탭에 포함된 stock rqt_plot의 topic 입력과 pause/clear/autoscroll 기능도 그대로
   사용할 수 있다.
+- `rqt_plot`은 PyQtGraph를 우선 사용한다. 시작 로그의 `IMU plot backend`가
+  `PyQtGraph`인지 확인할 수 있으며, 다른 backend로 fallback하면 경고를 출력한다.
 
 이 package는 stock `rqt_plot`의 수집 및 시간축 동작을 그대로 사용한다. 따라서
 header stamp가 과거인 bag에서는 x축 offset이 음수로 보일 수 있고, loop 또는
