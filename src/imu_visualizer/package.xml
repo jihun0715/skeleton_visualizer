@@ -3,33 +3,26 @@
 <package format="3">
   <name>imu_visualizer</name>
   <version>0.1.0</version>
-  <description>Show configurable EBIMU plots in one tabbed rqt window.</description>
+  <description>Native C++/Qt visualization of configurable EBIMU ROS 2 topics.</description>
 
   <maintainer email="lonniean2002@gmail.com">Jihun</maintainer>
   <license>MIT</license>
 
-  <buildtool_depend>ament_python</buildtool_depend>
+  <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <exec_depend>ament_index_python</exec_depend>
-  <exec_depend>launch</exec_depend>
-  <exec_depend>launch_ros</exec_depend>
-  <exec_depend>python_qt_binding</exec_depend>
-  <exec_depend>python3-pyqtgraph</exec_depend>
-  <exec_depend>python3-yaml</exec_depend>
-  <exec_depend>rclpy</exec_depend>
-  <exec_depend>rosbag2_interfaces</exec_depend>
+  <depend>ament_index_cpp</depend>
+  <depend>builtin_interfaces</depend>
+  <depend>qtbase5-dev</depend>
+  <depend>rclcpp</depend>
+  <depend>rosbag2_interfaces</depend>
+  <depend>sensor_msgs</depend>
+  <depend>yaml_cpp_vendor</depend>
+
   <exec_depend>ros2bag</exec_depend>
-  <exec_depend>rqt_gui</exec_depend>
-  <exec_depend>rqt_gui_py</exec_depend>
-  <exec_depend>rqt_plot</exec_depend>
-  <exec_depend>sensor_msgs</exec_depend>
 
-  <test_depend>ament_flake8</test_depend>
-  <test_depend>ament_pep257</test_depend>
-  <test_depend>python3-pytest</test_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
-    <build_type>ament_python</build_type>
-    <rqt_gui plugin="${prefix}/plugin.xml"/>
+    <build_type>ament_cmake</build_type>
   </export>
 </package>

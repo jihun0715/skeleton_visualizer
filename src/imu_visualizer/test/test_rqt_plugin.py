@@ -133,31 +133,18 @@ class DashboardModelTest(unittest.TestCase):
             ),
         )
 
-    def test_rqt_manifest_registers_exactly_one_dashboard_plugin(self) -> None:
+    def test_package_runtime_is_registered_as_native_ament_cmake(self) -> None:
         package_root = Path(__file__).resolve().parents[1]
-        plugin_root = ElementTree.parse(package_root / 'plugin.xml').getroot()
-        classes = plugin_root.findall('class')
-
-        self.assertEqual(len(classes), 1)
-        self.assertEqual(
-            classes[0].attrib,
-            {
-                'name': 'imu_visualizer/ImuVisualizer',
-                'type': 'imu_visualizer.rqt_plugin.ImuVisualizerPlugin',
-                'base_class_type': 'rqt_gui_py::Plugin',
-            },
-        )
-
         package_root_xml = ElementTree.parse(
             package_root / 'package.xml'
         ).getroot()
         registration = package_root_xml.find('./export/rqt_gui')
-        self.assertIsNotNone(registration)
-        self.assertEqual(registration.attrib['plugin'], '${prefix}/plugin.xml')
-        dependencies = {
-            element.text for element in package_root_xml.findall('exec_depend')
-        }
-        self.assertIn('python3-pyqtgraph', dependencies)
+        self.assertIsNone(registration)
+        self.assertEqual(
+            package_root_xml.findtext('./export/build_type'),
+            'ament_cmake',
+        )
+        self.assertTrue((package_root / 'CMakeLists.txt').is_file())
 
 
 class FakeTimer:

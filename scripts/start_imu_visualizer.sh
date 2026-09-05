@@ -5,7 +5,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 WORKSPACE_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 PACKAGE_NAME="imu_visualizer"
-LAUNCH_FILE="imu_visualizer.launch.py"
 CALLER_DIR="$(pwd -P)"
 
 runtime="live"
@@ -28,8 +27,8 @@ Options:
 
 Relative override paths are resolved from the directory where this script is
 invoked. Without an explicit override, package-share-relative config paths are
-passed to the ROS 2 launch file. This wrapper does not build the workspace or
-install dependencies; run scripts/build.sh first.
+passed to the native C++ executable. This wrapper does not build the workspace
+or install dependencies; run scripts/build.sh first.
 USAGE
 }
 
@@ -182,14 +181,16 @@ if ! command -v ros2 >/dev/null 2>&1; then
   fail "ros2 was not found after sourcing ${SETUP_FILE}"
 fi
 
-launch_arguments=(
-  "profile_config_file:=${profile_config}"
-  "runtime_config_file:=${runtime_config}"
+run_arguments=(
+  "--profile-config"
+  "${profile_config}"
+  "--runtime-config"
+  "${runtime_config}"
 )
 
 if [[ -n "${bag_path}" ]]; then
-  launch_arguments+=("bag_path:=${bag_path}")
+  run_arguments+=("--bag" "${bag_path}")
 fi
 
 cd -- "${WORKSPACE_ROOT}"
-exec ros2 launch "${PACKAGE_NAME}" "${LAUNCH_FILE}" "${launch_arguments[@]}"
+exec ros2 run "${PACKAGE_NAME}" "${PACKAGE_NAME}" "${run_arguments[@]}"

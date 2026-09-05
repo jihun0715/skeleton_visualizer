@@ -1,9 +1,9 @@
 # imu_visualizer
 
-`imu_visualizer`는 EBIMU의 원본 ROS 2 topic을 하나의 탭형 rqt GUI에서
-비교하는 visualization 전용 package다. 공유 subscriber 계층이 원본
-message를 받아 PyQtGraph 기반 물리량별 탭에 표시한다. 메시지를 변환하거나
-재발행하지 않으며 로그 파일도 만들지 않는다.
+`imu_visualizer`는 EBIMU의 원본 ROS 2 topic을 하나의 native C++/Qt GUI에서
+비교하는 visualization 전용 package다. C++ 공유 subscriber가 원본 message를
+받아 물리량별 탭에 직접 표시한다. Python, rqt plugin, `rqt_plot`, PyQtGraph를
+runtime에 사용하지 않으며 메시지를 변환·재발행하거나 로그 파일을 만들지 않는다.
 
 ## 기본 구성
 
@@ -58,19 +58,20 @@ IMU publisher가 현재 ROS graph에 떠 있는 상태에서 실행한다.
 --profile all_imus
 ```
 
-시작 script는 workspace의 `install/setup.bash`를 source하고
-`imu_visualizer.launch.py`를 실행한다. 어느 경로에서 호출해도 workspace를
-정확히 찾지만, `ROS_DISTRO`와 GUI용 `DISPLAY` 또는 `WAYLAND_DISPLAY`가 먼저
-설정되어 있어야 한다.
+시작 script는 workspace의 `install/setup.bash`를 source하고 내부적으로
+`ros2 run imu_visualizer imu_visualizer`를 실행한다. 어느 경로에서 호출해도
+workspace를 정확히 찾지만, `ROS_DISTRO`와 GUI용 `DISPLAY` 또는
+`WAYLAND_DISPLAY`가 먼저 설정되어 있어야 한다.
 
-launch는 활성화된 plot group에 필요한 topic 이름과 message type을 ROS graph에서
-확인한다. 모든 topic이 준비된 뒤에만 단일 GUI를 열며, 제한 시간 안에 준비되지
-않으면 누락된 topic/type 목록을 출력하고 종료한다. 이 검사는 payload를 구독하거나
-값을 변경하지 않는다.
+C++ 실행 파일은 활성화된 plot group에 필요한 topic 이름, publisher와 message
+type을 ROS graph에서 확인한다. 모든 topic이 준비된 뒤에만 단일 GUI를 열며,
+제한 시간 안에 준비되지 않으면 누락된 topic/type 목록을 출력하고 종료한다.
+이 검사는 payload나 원본 값을 변경하지 않는다.
 
 ## Managed bag 재생
 
-`--bag`을 주면 bag runtime으로 지정한 recording을 launch가 직접 한 번 재생한다.
+`--bag`을 주면 bag runtime으로 지정한 recording을 C++ 프로그램이 별도
+`ros2 bag play` process로 직접 재생한다.
 
 ```bash
 ./scripts/start_imu_visualizer.sh \
@@ -97,7 +98,7 @@ ros2 service call /rosbag2_player/resume rosbag2_interfaces/srv/Resume "{}"
 
 `play_from_launch: false`이면 path override 없이 이미 외부에서 실행 중인 player를
 기다리는 external bag 방식이다. `play_from_launch: true`이고 `path`가 유효하면
-`--bag`을 생략해도 launch가 해당 bag을 직접 재생한다.
+`--bag`을 생략해도 C++ 실행 파일이 해당 bag을 직접 재생한다.
 
 ```bash
 ./scripts/start_imu_visualizer.sh --runtime bag
@@ -135,8 +136,8 @@ render:
 ```
 
 `refresh_interval_ms`는 현재 보이는 탭의 갱신 주기(밀리초)다.
-`history_seconds`는 curve별 ring buffer에 보관할 최근 이력 길이(초)다.
-`downsampling_factor`는 PyQtGraph의 고정 `peak` downsampling factor다.
+`history_seconds`는 curve별 C++ ring buffer에 보관할 최근 이력 길이(초)다.
+`downsampling_factor`는 native renderer의 고정 `peak` downsampling factor다.
 `1`이면 점 축소를 하지 않고, 값이 클수록 더 적은 점을 렌더링하는 대신
 시간축 세부 표현이 줄어든다. 허용 범위는 1~10000이고 기본값은 4다.
 숨은 탭은 갱신 주기가 없으며 렌더링을 완전히 중지한다. 세 항목을
@@ -161,22 +162,28 @@ render:
 `imu_visualizer`에서는 같은 bag player를 또 만들지 말고 외부 재생을 기다리는
 bag runtime 또는 상황에 맞는 live runtime을 사용한다. 반대 구성도 동일하다.
 
-## GUI 선택 방식과 성능 구조
+## GUI 선택 방식과 C++ 성능 구조
 
-- 최상위 rqt 창은 하나다.
+- 최상위 native Qt 창은 하나다.
 - orientation, angular velocity, linear acceleration, magnetic field와 battery는
   각각 별도 탭과 좌표축을 사용한다.
 - IMU 체크박스 선택은 모든 물리량 탭에 공통으로 적용된다.
   현재 탭의 curve만 즉시 구성하고, 숨은 탭은 사용자가 열 때 선택 상태를 반영한다.
 - curve 126개가 각각 구독하지 않고, IMU별 `/data`, `/mag`, `/battery`를
   한 번씩만 구독한다. IMU 9개를 모두 쓰면 raw subscription은 최대 27개다.
+- 각 source의 publisher endpoint를 보고 reliable/best-effort와
+  transient-local/volatile QoS를 기존 동작과 동일하게 선택한다.
 - 하나의 message callback에서 필요한 field를 추출해 curve별 30초 ring buffer에
   분배한다. 갱신할 때 timestamp 전체를 재정렬하지 않는다.
 - 같은 source topic의 timestamp가 직전 값보다 작아지면 bag loop/seek 또는
   clock epoch 변경으로 판단하고 모든 ring buffer를 비운 뒤 새 구간을 시작한다.
 - 숨은 탭은 ROS 데이터를 보관만 하고 `setData()`를 호출하지 않는다.
-- PyQtGraph의 설정 가능한 고정-factor `peak` downsampling과 `clipToView`를
-  켜서 화면에 필요한 구간과 점 수만 그린다.
+- native QPainter renderer가 현재 `history_seconds` 구간만 clip하고 설정 가능한
+  고정-factor `peak` downsampling으로 bucket의 최솟값·최댓값을 보존한다.
+- ROS callback은 최대 4개 executor thread에서 처리되고 GUI는 Qt main thread에서
+  동작한다. source별 callback group은 직렬화해 같은 topic의 message 순서를
+  보존하되 서로 다른 source는 병렬 처리한다. buffer mutex 구간은 source message
+  하나의 append 또는 현재 탭 snapshot으로 제한한다.
 
 다운샘플링과 clipping은 x 데이터가 시간순으로 저장된다는 전제를 사용한다.
 따라서 callback은 정상 시간순 message를 정렬 없이 append하고, timestamp 역행
@@ -191,3 +198,5 @@ bag runtime 또는 상황에 맞는 live runtime을 사용한다. 반대 구성�
 - readiness timeout: 출력된 topic 이름이 `ros2 topic list -t`에 같은 type으로
   존재하는지 확인하고, 필요하면 runtime의 `topic_wait_timeout_sec`를 늘린다.
 - curve가 많아 복잡함: 상단 체크박스에서 비교할 IMU만 남긴다.
+- 이전 Python 설치 결과가 남아 이상하게 실행됨: `./scripts/build.sh`로 새
+  `ament_cmake` package를 다시 빌드한 뒤 새 terminal에서 overlay를 source한다.

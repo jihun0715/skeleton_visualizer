@@ -151,11 +151,13 @@ class ImuScriptTestCase(unittest.TestCase):
             [
                 f"cwd={self.workspace.resolve()}",
                 "overlay=1",
-                "arg=launch",
+                "arg=run",
                 "arg=imu_visualizer",
-                "arg=imu_visualizer.launch.py",
-                "arg=profile_config_file:=config/profiles/all_imus.yaml",
-                "arg=runtime_config_file:=config/runtime/live.yaml",
+                "arg=imu_visualizer",
+                "arg=--profile-config",
+                "arg=config/profiles/all_imus.yaml",
+                "arg=--runtime-config",
+                "arg=config/runtime/live.yaml",
             ],
         )
 
@@ -191,12 +193,15 @@ class ImuScriptTestCase(unittest.TestCase):
             [
                 f"cwd={self.workspace.resolve()}",
                 "overlay=1",
-                "arg=launch",
+                "arg=run",
                 "arg=imu_visualizer",
-                "arg=imu_visualizer.launch.py",
-                f"arg=profile_config_file:={profile_config.resolve()}",
-                f"arg=runtime_config_file:={runtime_config.resolve()}",
-                f"arg=bag_path:={bag_path.resolve()}",
+                "arg=imu_visualizer",
+                "arg=--profile-config",
+                f"arg={profile_config.resolve()}",
+                "arg=--runtime-config",
+                f"arg={runtime_config.resolve()}",
+                "arg=--bag",
+                f"arg={bag_path.resolve()}",
             ],
         )
 
