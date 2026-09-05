@@ -5,7 +5,7 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 
 `skeleton_visualizer`는 여러 `geometry_msgs/msg/PoseStamped` 토픽을 받아
 설정된 뼈 연결을 `visualization_msgs/msg/MarkerArray`로 만들고,
-`imu_visualizer`는 EBIMU 원본 토픽을 물리량별 `rqt_plot` 창으로 엽니다.
+`imu_visualizer`는 EBIMU 원본 토픽을 단일 rqt GUI의 물리량별 탭으로 엽니다.
 두 package 모두 시각화 전용이며 IMU 융합, 자세 추론이나 원본 데이터 변경은
 수행하지 않습니다.
 
@@ -80,7 +80,8 @@ colcon --help
 - `rclpy`, `geometry_msgs`, `visualization_msgs`, `sensor_msgs`
 - `tf2_ros`, `tf2_ros_py`
 - `launch`, `launch_ros`, `ament_index_python`
-- `ros2bag`, `rosgraph_msgs`, `rviz2`, `rqt_plot`
+- `ros2bag`, `rosbag2_interfaces`, `rosgraph_msgs`, `rviz2`
+- `rqt_gui`, `rqt_gui_py`, `rqt_plot`, `python_qt_binding`
 - `python3-yaml`, `colcon`
 
 시스템 ROS 환경을 source한 다음 dependency를 설치합니다. 아래 `humble`은 예시이며 NUC에 설치된 배포판 이름으로 바꾸십시오.
@@ -121,7 +122,8 @@ cd /path/to/soccer_ws
 ## 빠른 시작: IMU live 토픽
 
 기본 profile은 `/ebimu/imu_0`부터 `/ebimu/imu_8`까지의 data, mag, battery를
-물리량별 5개 `rqt_plot` 창에서 비교합니다.
+단일 rqt GUI에서 비교합니다. GUI 내부에는 물리량별 탭이 있고, 상단 체크박스로
+표시할 IMU를 선택합니다.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -183,7 +185,7 @@ ros2 bag play /data/mocap_trial --clock --rate 1.0
 `start_paused: true`로 시작한 managed player는 키보드 입력 대신 ROS service로 재개합니다.
 
 ```bash
-ros2 service call /rosbag2_player/resume std_srvs/srv/Trigger "{}"
+ros2 service call /rosbag2_player/resume rosbag2_interfaces/srv/Resume "{}"
 ```
 
 ## 실행 스크립트
@@ -391,7 +393,7 @@ headless 종단 간 검사에서는 `frame_id=world`, `position.x=1000`인 synth
 - exact-stamp TF lookup과 `world -> mocap_origin`
 - MarkerArray 및 RViz2 표시
 - rosbag seek, loop, pause와 장시간 메모리 사용량
-- IMU 0~8의 실제 토픽 타입과 stock `rqt_plot` 5개 창의 GUI 부하
+- IMU 0~8의 실제 토픽 타입과 단일 탭형 rqt GUI의 렌더링 부하
 
 ## 빠른 문제 해결
 

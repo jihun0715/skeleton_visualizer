@@ -1,4 +1,4 @@
-"""Build deterministic topic requirements and rqt_plot commands."""
+"""Build deterministic topic requirements and dashboard plot groups."""
 
 from dataclasses import dataclass
 from typing import Tuple
@@ -16,16 +16,10 @@ class TopicRequirement:
 
 @dataclass(frozen=True)
 class PlotSpec:
-    """One independently launched rqt_plot process."""
+    """One logical rqt_plot tab inside the single dashboard window."""
 
     key: str
-    node_name: str
     curves: Tuple[str, ...]
-
-    @property
-    def command(self) -> Tuple[str, ...]:
-        """Return argv without shell interpretation."""
-        return ('rqt_plot', '--empty', *self.curves)
 
 
 _TOPIC_TYPES = (
@@ -37,19 +31,16 @@ _TOPIC_TYPES = (
 _PLOT_DEFINITIONS = (
     (
         'orientation',
-        'imu_plot_orientation',
         'data',
         ('orientation/x', 'orientation/y', 'orientation/z', 'orientation/w'),
     ),
     (
         'angular_velocity',
-        'imu_plot_angular_velocity',
         'data',
         ('angular_velocity/x', 'angular_velocity/y', 'angular_velocity/z'),
     ),
     (
         'linear_acceleration',
-        'imu_plot_linear_acceleration',
         'data',
         (
             'linear_acceleration/x',
@@ -59,13 +50,11 @@ _PLOT_DEFINITIONS = (
     ),
     (
         'magnetic_field',
-        'imu_plot_magnetic_field',
         'mag',
         ('magnetic_field/x', 'magnetic_field/y', 'magnetic_field/z'),
     ),
     (
         'battery_voltage',
-        'imu_plot_battery_voltage',
         'battery',
         ('voltage',),
     ),
@@ -97,15 +86,10 @@ def required_topics(profile: ImuProfileConfig) -> Tuple[TopicRequirement, ...]:
     )
 
 
-def build_rqt_plot_command(spec: PlotSpec) -> Tuple[str, ...]:
-    """Return the command for a plot spec as a convenience for launch code."""
-    return spec.command
-
-
 def build_plot_specs(profile: ImuProfileConfig) -> Tuple[PlotSpec, ...]:
     """Build one stable plot specification for each enabled group."""
     specs = []
-    for key, node_name, suffix, fields in _PLOT_DEFINITIONS:
+    for key, suffix, fields in _PLOT_DEFINITIONS:
         if not getattr(profile.plots, key):
             continue
         curves = tuple(
@@ -113,7 +97,5 @@ def build_plot_specs(profile: ImuProfileConfig) -> Tuple[PlotSpec, ...]:
             for index in profile.imu_indices
             for field in fields
         )
-        specs.append(
-            PlotSpec(key=key, node_name=node_name, curves=curves)
-        )
+        specs.append(PlotSpec(key=key, curves=curves))
     return tuple(specs)

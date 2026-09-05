@@ -1,14 +1,16 @@
 # imu_visualizer
 
-`imu_visualizer`는 EBIMU의 원본 ROS 2 topic을 물리량별 `rqt_plot` 창으로
-비교하는 visualization 전용 package다. 메시지를 변환하거나 재발행하지 않으며,
-별도의 plot 엔진이나 로그 파일을 만들지 않는다.
+`imu_visualizer`는 EBIMU의 원본 ROS 2 topic을 하나의 탭형 rqt GUI에서
+비교하는 visualization 전용 package다. 각 탭의 그래프는 stock `rqt_plot`
+widget을 사용한다. 메시지를 변환하거나 재발행하지 않으며 로그 파일도 만들지
+않는다.
 
 ## 기본 구성
 
-기본 profile은 IMU 0~8을 대상으로 다음 창을 최대 5개 실행한다.
+기본 profile은 IMU 0~8을 대상으로 최상위 GUI 창 하나를 실행한다. 창 안에는
+활성화된 물리량별 탭이 최대 5개 생긴다.
 
-| 창 | 입력 field | IMU당 curve 수 |
+| 탭 | 입력 field | 선택 IMU당 curve 수 |
 | --- | --- | ---: |
 | orientation | `/data/orientation/{x,y,z,w}` | 4 |
 | angular velocity | `/data/angular_velocity/{x,y,z}` | 3 |
@@ -16,9 +18,10 @@
 | magnetic field | `/mag/magnetic_field/{x,y,z}` | 3 |
 | battery voltage | `/battery/voltage` | 1 |
 
-모든 기본 group과 IMU 9개를 켜면 총 126개 curve가 5개 창에 나뉘어
-표시된다. 각 `rqt_plot`에는 `--empty`가 적용되므로 이전 세션에 저장된 curve를
-자동으로 불러오지 않는다.
+창 위쪽의 IMU 체크박스로 표시할 센서를 선택한다. 시작 시에는 profile의 첫 번째
+IMU만 선택되며, 다른 IMU는 비교가 필요할 때 추가한다. 따라서 126개 curve를 한
+좌표축에 겹치거나 최상위 창 여러 개를 생성하지 않는다. 각 물리량 탭은 서로 다른
+좌표축이며 선택한 IMU의 해당 성분만 포함한다.
 
 ## 의존성 및 빌드
 
@@ -57,9 +60,9 @@ IMU publisher가 현재 ROS graph에 떠 있는 상태에서 실행한다.
 설정되어 있어야 한다.
 
 launch는 활성화된 plot group에 필요한 topic 이름과 message type을 ROS graph에서
-확인한다. 모든 topic이 준비된 뒤에만 GUI를 열며, 제한 시간 안에 준비되지 않으면
-누락된 topic/type 목록을 출력하고 종료한다. 이 검사는 payload를 구독하거나 값을
-변경하지 않는다.
+확인한다. 모든 topic이 준비된 뒤에만 단일 GUI를 열며, 제한 시간 안에 준비되지
+않으면 누락된 topic/type 목록을 출력하고 종료한다. 이 검사는 payload를 구독하거나
+값을 변경하지 않는다.
 
 ## Managed bag 재생
 
@@ -76,9 +79,20 @@ launch는 활성화된 plot group에 필요한 topic 이름과 message type을 R
 하며, path override가 주어지면 `play_from_launch`가 자동으로 활성화된다.
 
 Managed player에는 runtime config의 `rate`, `loop`, `start_paused`, `delay_sec`와
-`--clock`이 적용된다. 기본 bag profile은 안전하게 `play_from_launch: false`와
-`loop: false`이므로, path override 없이 사용하면 이미 외부에서 실행 중인 player를
-기다리는 external bag 방식으로 동작한다.
+`--clock`이 적용된다. player는 내부적으로 일시정지 상태에서 publisher를 먼저
+만든다. GUI가 기본 선택 IMU의 rqt plot 구독을 생성한 뒤, `start_paused: false`이면
+자동으로 재생을 시작한다. 이 순서로 짧은 bag의 시작 부분이 GUI 준비 전에 지나가는
+문제를 막는다.
+
+`start_paused: true`로 지정한 managed bag은 자동 재개하지 않는다. 준비 후 다음
+서비스를 호출하면 된다.
+
+```bash
+ros2 service call /rosbag2_player/resume rosbag2_interfaces/srv/Resume "{}"
+```
+
+기본 bag profile은 `play_from_launch: false`, `loop: false`이므로 path override
+없이 사용하면 이미 외부에서 실행 중인 player를 기다리는 external bag 방식이다.
 
 ```bash
 ./scripts/start_imu_visualizer.sh --runtime bag
@@ -130,7 +144,14 @@ plots:
 `imu_visualizer`에서는 같은 bag player를 또 만들지 말고 외부 재생을 기다리는
 bag runtime 또는 상황에 맞는 live runtime을 사용한다. 반대 구성도 동일하다.
 
-## Stock rqt_plot 시간축 제약
+## GUI 선택 방식과 stock rqt_plot 제약
+
+- 최상위 rqt 창은 하나다.
+- orientation, angular velocity, linear acceleration, magnetic field와 battery는
+  각각 별도 탭과 좌표축을 사용한다.
+- IMU 체크박스를 켜거나 끄면 모든 활성 탭에서 그 IMU의 curve가 추가되거나 제거된다.
+- 각 탭에 포함된 stock rqt_plot의 topic 입력과 pause/clear/autoscroll 기능도 그대로
+  사용할 수 있다.
 
 이 package는 stock `rqt_plot`의 수집 및 시간축 동작을 그대로 사용한다. 따라서
 header stamp가 과거인 bag에서는 x축 offset이 음수로 보일 수 있고, loop 또는
@@ -150,4 +171,4 @@ IMU 값을 수정한 결과가 아니다.
   사용한다.
 - readiness timeout: 출력된 topic 이름이 `ros2 topic list -t`에 같은 type으로
   존재하는지 확인하고, 필요하면 runtime의 `topic_wait_timeout_sec`를 늘린다.
-- 126개 curve가 무거움: profile에서 IMU 수 또는 plot group 수를 줄인다.
+- curve가 많아 복잡함: 상단 체크박스에서 비교할 IMU만 남긴다.

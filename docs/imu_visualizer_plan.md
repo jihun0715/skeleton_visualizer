@@ -12,7 +12,7 @@
 - live publisher와 managed/external rosbag 재생을 모두 지원한다.
 - 사용법은 기존 `skeleton_visualizer`의 config, launch, wrapper 흐름과 맞춘다.
 - 새 패키지는 IMU message를 보정, 필터링, 변환 또는 재발행하지 않는다.
-- 별도 plot 엔진을 만들지 않고 설치된 stock `rqt_plot`만 실행한다.
+- 각 그래프는 설치된 stock `rqt_plot` widget을 사용하고 하나의 rqt GUI로 묶는다.
 - custom message, RViz, TF, marker, 로그 저장과 quaternion→Euler 변환은 제외한다.
 
 ## 2. 입력 토픽과 필드
@@ -29,19 +29,20 @@
 
 ## 3. 기본 plot 구성
 
-- 물리량별 5개 그룹을 만들고 그룹 하나마다 `rqt_plot` 창 하나를 실행한다.
-- 그룹은 orientation, angular velocity, acceleration, magnetic field, voltage다.
-- 각 창은 선택된 모든 IMU의 해당 성분을 함께 표시해 센서 간 비교가 가능하게 한다.
-- 이 구성은 IMU별 창 45개 대신 비교 가능한 GUI process 5개만 실행하기 위한 선택이다.
-- 전체 설정은 126개 curve이므로 부하가 크면 그룹이나 IMU 개수를 줄인다.
-- 각 process에는 `--empty`를 전달해 이전 rqt 설정의 curve를 복원하지 않게 한다.
-- 창 자동 배치, 크기 조절과 고정 색상 지정은 구현 범위에서 제외한다.
+- 최상위 rqt GUI process와 운영체제 창은 정확히 하나만 실행한다.
+- 창 내부에 orientation, angular velocity, acceleration, magnetic field, voltage 탭을 둔다.
+- 각 탭은 독립 좌표축을 가진 stock `rqt_plot` widget 하나를 포함한다.
+- 서로 다른 단위의 전체 126개 curve를 한 좌표축에 합치지 않는다.
+- 상단 IMU 0~8 체크박스로 모든 탭에 표시할 센서를 동적으로 선택한다.
+- 시작 시 profile의 첫 번째 IMU 하나만 선택하고 필요할 때 비교 센서를 추가한다.
+- profile의 `plots`가 false인 물리량 탭은 만들지 않는다.
+- 최상위 팝업 여러 개, 창 자동 배치와 고정 색상 지정은 구현 범위에서 제외한다.
 
 ## 4. 예상 package 구조
 
 - workspace script는 기존 공용 `build.sh`와 새 `start_imu_visualizer.sh`를 사용한다.
 - package metadata는 `package.xml`, `setup.py`, `setup.cfg`, resource와 README로 구성한다.
-- Python module은 model, loader, validation, command builder와 readiness로 나눈다.
+- Python module은 model, loader, validation, curve builder, rqt plugin과 readiness로 나눈다.
 - profile/runtime YAML, launch 파일과 config/command/launch/script 테스트를 함께 둔다.
 - 구현 기반은 Python 3.10 이상과 `ament_python`으로 한다.
 - readiness helper는 payload를 구독하지 않고 ROS graph의 topic/type만 확인한다.
@@ -75,8 +76,10 @@ plots: {
 - timeout이면 누락된 topic 전체를 출력하고 빈 rqt 창 대신 launch를 실패시킨다.
 - bag config는 `play_from_launch`, `path`, `rate`, `loop`, `start_paused`, `delay_sec`를 가진다.
 - managed bag은 player를 먼저 시작하고 `--clock --delay <sec>`를 적용한다.
-- readiness 성공 후 고유한 node 이름으로 5개 rqt process를 실행한다.
-- delay는 GUI/DDS 준비 시간을 확보하고 bag 종료 시 전체 launch도 종료한다.
+- readiness 성공 후 단일 `rqt_gui` process와 IMU dashboard plugin을 실행한다.
+- managed player는 일시정지 상태로 publisher를 만들고 초기 plot 구독 뒤 자동 재개한다.
+- runtime의 `start_paused: true`이면 자동 재개하지 않고 사용자가 재개한다.
+- bag 종료 시 전체 launch도 종료한다.
 - external bag은 `play_from_launch: false`로 두고 외부 player가 publisher를 먼저 개설하게 한다.
 - skeleton과 같이 볼 때 player는 한 launch만 소유하고 다른 쪽은 live mode로 붙는다.
 
@@ -93,8 +96,8 @@ plots: {
 
 ## 8. stock rqt_plot 제약
 
-- Humble `rqt_plot`은 시작 시 initial topic을 한 번만 resolve하고 실패하면 자동 재시도하지 않는다.
-- 그래서 readiness 단계를 통과하기 전에는 rqt process를 만들지 않는다.
+- Humble `rqt_plot`은 시작 시 initial topic을 한 번만 resolve하므로 readiness 뒤에 GUI를 만든다.
+- stock standalone 한 개는 좌표축 하나뿐이므로 dashboard가 PlotWidget을 탭별로 분리한다.
 - header가 있는 IMU의 x축은 stock rqt_plot이 `header.stamp - process 시작 wall time`으로 정한다.
 - 오래된 bag은 음수 offset, loop/seek는 curve 중첩이나 역행을 보일 수 있다.
 - 기본 bag profile은 `loop: false`로 두고 반복 관찰은 launch 재시작을 권장한다.
@@ -103,13 +106,14 @@ plots: {
 ## 9. 검증 계획
 
 - loader 단위 테스트로 ID 범위, topic 27개, 그룹별 curve 개수와 순서를 검증한다.
-- command test로 slash field path, `--empty`, 중복 제거와 고유 process 이름을 확인한다.
+- curve test로 slash field path, 그룹 순서, 중복 제거와 IMU별 분리를 확인한다.
+- plugin helper test로 첫 IMU 기본 선택과 비활성 탭 제외를 확인한다.
 - launch test로 live에서 bag process가 없고 managed bag에는 clock/delay가 붙는지 확인한다.
 - readiness test로 즉시 성공, 지연 발견, timeout과 누락 topic 오류를 확인한다.
 - wrapper test로 실행 권한, Bash 문법, 공백 경로와 잘못된 인자를 확인한다.
 - build test로 단일 실행이 package 선택 제한 없이 전체 workspace build를 호출하는지 확인한다.
-- ROS 없는 환경에서는 config parsing과 command 생성을 순수 단위 테스트로 검증한다.
-- NUC에서는 5개 GUI, 126개 curve, 실제 subscription과 live/bag 종료를 확인한다.
+- ROS 없는 환경에서는 config parsing과 curve 구성을 순수 단위 테스트로 검증한다.
+- NUC에서는 단일 GUI, 탭/체크 선택, 실제 subscription과 live/bag 종료를 확인한다.
 - 실제 Qt display에서 GUI smoke test와 CPU/RSS 및 skeleton marker rate를 비교한다.
 
 ## 10. 비수정 경계와 완료 조건
@@ -118,7 +122,7 @@ plots: {
 - workspace 공용 `scripts/build.sh`는 전체 package build 용도로만 최소 수정한다.
 - 공용 build script를 검사하던 기존 test는 새 전체-build 계약에 맞게 갱신한다.
 - 새 package는 IMU 값을 읽기만 하며 원본 topic이나 메시지 내용에는 영향을 주지 않는다.
-- live 명령으로 선택한 모든 plot 창이 실제 데이터를 표시해야 한다.
-- bag 명령으로 지정한 bag이 한 번 재생되고 동일 plot 창이 데이터를 표시해야 한다.
+- live 명령으로 한 GUI와 물리량 탭이 선택한 IMU 데이터를 표시해야 한다.
+- bag 명령으로 GUI 구독 준비 뒤 bag이 재생되고 같은 탭에서 데이터를 표시해야 한다.
 - 누락 topic이 있으면 빈 창을 띄우지 않고 정확한 topic 이름으로 실패해야 한다.
 - 자동 테스트와 NUC GUI smoke test가 통과하면 구현 완료로 판단한다.

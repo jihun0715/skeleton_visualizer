@@ -15,7 +15,7 @@ class RuntimeMode(str, Enum):
 
 @dataclass(frozen=True)
 class PlotConfig:
-    """Enabled state for each supported rqt_plot window."""
+    """Enabled state for each supported dashboard plot tab."""
 
     orientation: bool
     angular_velocity: bool

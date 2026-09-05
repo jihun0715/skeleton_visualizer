@@ -8,11 +8,11 @@ topic_wait_timeout_sec: 10.0
 bag:
   # Safe default: a bag player is expected to be started externally unless a
   # path is supplied with the wrapper or this block is explicitly changed.
-  play_from_launch: true
+  play_from_launch: false
   path: ""
   rate: 1.0
   loop: false
   start_paused: false
-  # ros2 bag play advertises its publishers before delaying message playback,
-  # giving the readiness gate and rqt_plot processes time to attach.
+  # Managed playback is internally paused until the single dashboard has
+  # created its initial rqt_plot subscriptions.
   delay_sec: 5.0

@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<library path="src">
+  <class
+    name="imu_visualizer/ImuVisualizer"
+    type="imu_visualizer.rqt_plugin.ImuVisualizerPlugin"
+    base_class_type="rqt_gui_py::Plugin">
+    <description>
+      Configurable single-window plots for EBIMU orientation, motion,
+      magnetic-field, and battery data.
+    </description>
+    <qtgui>
+      <group>
+        <label>Visualization</label>
+        <icon type="theme">folder</icon>
+      </group>
+      <label>IMU Visualizer</label>
+      <icon type="theme">utilities-system-monitor</icon>
+      <statustip>Plot configured EBIMU sensor values in one window.</statustip>
+    </qtgui>
+  </class>
+</library>

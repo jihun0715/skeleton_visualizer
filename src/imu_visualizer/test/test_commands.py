@@ -1,11 +1,10 @@
-"""Tests for deterministic rqt_plot command construction."""
+"""Tests for deterministic topic requirements and dashboard plot groups."""
 
 from pathlib import Path
 import unittest
 
 from imu_visualizer.plot_command_builder import (
     build_plot_specs,
-    build_rqt_plot_command,
     required_topics,
 )
 from imu_visualizer.validation import parse_profile_config
@@ -78,12 +77,12 @@ class PlotCommandTest(unittest.TestCase):
         )
         self.assertTrue(all('.' not in curve for spec in specs.values() for curve in spec.curves))
 
-    def test_commands_start_empty_and_process_names_are_unique(self) -> None:
+    def test_plot_specs_only_describe_tabs_and_never_spawn_processes(self) -> None:
         specs = build_plot_specs(all_imus_profile())
-        self.assertEqual(len({spec.node_name for spec in specs}), len(specs))
         for spec in specs:
-            self.assertEqual(build_rqt_plot_command(spec)[:2], ('rqt_plot', '--empty'))
-            self.assertEqual(build_rqt_plot_command(spec)[2:], spec.curves)
+            self.assertEqual(set(vars(spec)), {'key', 'curves'})
+            self.assertFalse(hasattr(spec, 'command'))
+            self.assertFalse(hasattr(spec, 'node_name'))
 
     def test_required_topics_are_unique_with_exact_types(self) -> None:
         requirements = required_topics(all_imus_profile())

@@ -1,4 +1,4 @@
-"""Launch stock rqt_plot windows for configured live or rosbag IMU topics."""
+"""Launch one tabbed rqt GUI for configured live or rosbag IMU topics."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +19,7 @@ from launch_ros.actions import Node
 
 from imu_visualizer.config_loader import load_profile_config, load_runtime_config
 from imu_visualizer.models import RuntimeMode
-from imu_visualizer.plot_command_builder import build_plot_specs, required_topics
+from imu_visualizer.plot_command_builder import required_topics
 
 
 def _resolve_package_path(value: str, package_share: Path) -> Path:
@@ -48,27 +48,37 @@ def _managed_bag_command(bag) -> list[str]:
     ]
     if bag.loop:
         command.append('--loop')
-    if bag.start_paused:
-        command.append('--start-paused')
+    # Always gate managed playback until the dashboard has constructed its
+    # initial rqt_plot subscriptions. The plugin resumes automatically unless
+    # the runtime explicitly requested a user-controlled paused start.
+    command.append('--start-paused')
     return command
 
 
-def _plot_nodes(plot_specs, use_sim_time: bool) -> list[Node]:
-    nodes = []
-    for spec in plot_specs:
-        if not spec.command or spec.command[0] != 'rqt_plot':
-            raise RuntimeError(f'invalid rqt_plot command for group {spec.key!r}')
-        nodes.append(
-            Node(
-                package='rqt_plot',
-                executable='rqt_plot',
-                name=spec.node_name,
-                output='screen',
-                arguments=list(spec.command[1:]),
-                parameters=[{'use_sim_time': use_sim_time}],
-            )
-        )
-    return nodes
+def _dashboard_node(
+    profile_path: Path,
+    use_sim_time: bool,
+    resume_managed_bag: bool = False,
+) -> Node:
+    """Create exactly one rqt window hosting every enabled plot tab."""
+    return Node(
+        package='rqt_gui',
+        executable='rqt_gui',
+        name='imu_visualizer_gui',
+        output='screen',
+        arguments=[
+            '--force-discover',
+            '--standalone',
+            'imu_visualizer/ImuVisualizer',
+        ],
+        parameters=[
+            {
+                'profile_config_file': str(profile_path),
+                'resume_managed_bag': resume_managed_bag,
+                'use_sim_time': use_sim_time,
+            }
+        ],
+    )
 
 
 def _readiness_exit_actions(plot_nodes):
@@ -128,8 +138,7 @@ def _launch_setup(context, *args, **kwargs):
         )
 
     requirements = required_topics(profile)
-    plot_specs = build_plot_specs(profile)
-    if not requirements or not plot_specs:
+    if not requirements or not profile.plots.enabled_keys:
         raise RuntimeError('profile must enable at least one plot group')
 
     readiness = Node(
@@ -145,7 +154,16 @@ def _launch_setup(context, *args, **kwargs):
             }
         ],
     )
-    plots = _plot_nodes(plot_specs, runtime.use_sim_time)
+    managed_bag = (
+        runtime.mode is RuntimeMode.BAG
+        and runtime.bag is not None
+        and runtime.bag.play_from_launch
+    )
+    dashboard = _dashboard_node(
+        profile_path,
+        runtime.use_sim_time,
+        resume_managed_bag=(managed_bag and not runtime.bag.start_paused),
+    )
 
     # Register exit handlers before starting their target processes. This avoids
     # losing an immediate readiness result or a very short bag playback exit.
@@ -153,7 +171,7 @@ def _launch_setup(context, *args, **kwargs):
         RegisterEventHandler(
             OnProcessExit(
                 target_action=readiness,
-                on_exit=_readiness_exit_actions(plots),
+                on_exit=_readiness_exit_actions([dashboard]),
             )
         )
     ]

@@ -18,7 +18,7 @@ setup(
     packages=find_packages(exclude=('test',)),
     data_files=[
         ('share/ament_index/resource_index/packages', [f'resource/{PACKAGE_NAME}']),
-        (f'share/{PACKAGE_NAME}', ['package.xml']),
+        (f'share/{PACKAGE_NAME}', ['package.xml', 'plugin.xml']),
         (f'share/{PACKAGE_NAME}/config/profiles', package_files('config/profiles/*.yaml')),
         (f'share/{PACKAGE_NAME}/config/runtime', package_files('config/runtime/*.yaml')),
         (f'share/{PACKAGE_NAME}/launch', package_files('launch/*launch.py')),
@@ -27,7 +27,7 @@ setup(
     zip_safe=True,
     maintainer='Jihun',
     maintainer_email='lonniean2002@gmail.com',
-    description='Launch configurable rqt_plot views for EBIMU sensor topics.',
+    description='Show configurable EBIMU plots in one tabbed rqt window.',
     license='MIT',
     tests_require=['pytest'],
     entry_points={

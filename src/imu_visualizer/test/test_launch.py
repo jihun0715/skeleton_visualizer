@@ -44,6 +44,57 @@ class LaunchWiringTests(unittest.TestCase):
         self.assertEqual(command[4:10], ['--clock', '--rate', '0.5', '--delay', '5.0', '--loop'])
         self.assertEqual(command[-1], '--start-paused')
 
+    def test_managed_bag_is_gated_even_when_user_did_not_request_pause(self):
+        bag = SimpleNamespace(
+            path=Path('/tmp/example'),
+            rate=1.0,
+            delay_sec=0.0,
+            loop=False,
+            start_paused=False,
+        )
+
+        command = self.module._managed_bag_command(bag)
+
+        self.assertEqual(command.count('--start-paused'), 1)
+
+    def test_dashboard_uses_one_rqt_gui_process_and_the_imu_plugin(self):
+        constructed = []
+
+        class FakeNode:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                constructed.append(self)
+
+        original_node = self.module.Node
+        self.module.Node = FakeNode
+        try:
+            dashboard = self.module._dashboard_node(
+                Path('/tmp/imu profile.yaml'),
+                use_sim_time=True,
+                resume_managed_bag=True,
+            )
+        finally:
+            self.module.Node = original_node
+
+        self.assertEqual(constructed, [dashboard])
+        self.assertEqual(dashboard.kwargs['package'], 'rqt_gui')
+        self.assertEqual(dashboard.kwargs['executable'], 'rqt_gui')
+        self.assertNotEqual(dashboard.kwargs['package'], 'rqt_plot')
+        arguments = dashboard.kwargs['arguments']
+        self.assertIn('--force-discover', arguments)
+        standalone_index = arguments.index('--standalone')
+        self.assertEqual(
+            arguments[standalone_index + 1],
+            'imu_visualizer/ImuVisualizer',
+        )
+        parameters = dashboard.kwargs['parameters'][0]
+        self.assertEqual(
+            parameters['profile_config_file'],
+            '/tmp/imu profile.yaml',
+        )
+        self.assertIs(parameters['use_sim_time'], True)
+        self.assertIs(parameters['resume_managed_bag'], True)
+
     def test_readiness_success_releases_plot_actions(self):
         plots = [object(), object()]
         handler = self.module._readiness_exit_actions(plots)
