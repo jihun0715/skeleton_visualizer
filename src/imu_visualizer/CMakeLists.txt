@@ -29,7 +29,7 @@ target_include_directories(imu_visualizer_core PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 ament_target_dependencies(imu_visualizer_core yaml_cpp_vendor)
-target_link_libraries(imu_visualizer_core PUBLIC yaml-cpp)
+target_link_libraries(imu_visualizer_core yaml-cpp)
 
 add_executable(imu_visualizer
   src/imu_collector.cpp
@@ -49,9 +49,8 @@ ament_target_dependencies(imu_visualizer
   sensor_msgs
 )
 target_link_libraries(imu_visualizer
-  PRIVATE
-    imu_visualizer_core
-    Qt5::Widgets
+  imu_visualizer_core
+  Qt5::Widgets
 )
 
 install(TARGETS imu_visualizer
