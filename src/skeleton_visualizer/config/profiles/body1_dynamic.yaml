@@ -1,8 +1,8 @@
 schema_version: 1
 profile_name: body1_dynamic
 
-# R_Forearm is confirmed in the supplied bag metadata. Other topic names follow
-# the assumed L_/R_ naming convention and still need checking against the bag.
+# Dynamic segment topics verified against the 2026-10-23 10:07:27 bag info.
+# Position units and frame handling retain the existing visualization settings.
 input_position_unit: millimeter
 
 frames:
@@ -34,84 +34,45 @@ sources:
   # Torso and head
   - {id: pelvis, topic: /vrpn_mocap/Body1_dynamic_Pelvis/pose, label: Pelvis, role: segment, enabled: true}
   - {id: trunk, topic: /vrpn_mocap/Body1_dynamic_Trunk/pose, label: Trunk, role: segment, enabled: true}
-  - {id: head_neck, topic: /vrpn_mocap/Body1_dynamic_Head/Neck/pose, label: Head/Neck, role: joint, enabled: true}
-  - {id: front_head, topic: /vrpn_mocap/Body1_dynamic_FrontHead/pose, label: FrontHead, role: landmark, enabled: true}
-  - {id: rear_head, topic: /vrpn_mocap/Body1_dynamic_RearHead/pose, label: RearHead, role: landmark, enabled: true}
-  - {id: top_head, topic: /vrpn_mocap/Body1_dynamic_TopHead/pose, label: TopHead, role: landmark, enabled: true}
-  - {id: l_asis, topic: /vrpn_mocap/Body1_dynamic_L_ASIS/pose, label: LASIS, role: landmark, enabled: true}
-  - {id: r_asis, topic: /vrpn_mocap/Body1_dynamic_R_ASIS/pose, label: RASIS, role: landmark, enabled: true}
-  - {id: v_sacral, topic: /vrpn_mocap/Body1_dynamic_VSacral/pose, label: VSacral, role: landmark, enabled: true}
+  - {id: head_neck, topic: /vrpn_mocap/Body1_dynamic_Head_Neck/pose, label: Head/Neck, role: segment, enabled: true}
 
   # Left arm
-  - {id: l_shoulder, topic: /vrpn_mocap/Body1_dynamic_L_Shoulder/pose, label: LShoulder, role: joint, enabled: true}
   - {id: l_upper_arm, topic: /vrpn_mocap/Body1_dynamic_L_UpperArm/pose, label: LUpperArm, role: segment, enabled: true}
-  - {id: l_elbow, topic: /vrpn_mocap/Body1_dynamic_L_Elbow/pose, label: LElbow, role: joint, enabled: true}
   - {id: l_forearm, topic: /vrpn_mocap/Body1_dynamic_L_Forearm/pose, label: LForearm, role: segment, enabled: true}
-  - {id: l_wrist, topic: /vrpn_mocap/Body1_dynamic_L_Wrist/pose, label: LWrist, role: joint, enabled: true}
   - {id: l_hand, topic: /vrpn_mocap/Body1_dynamic_L_Hand/pose, label: LHand, role: segment, enabled: true}
 
   # Right arm
-  - {id: r_shoulder, topic: /vrpn_mocap/Body1_dynamic_R_Shoulder/pose, label: RShoulder, role: joint, enabled: true}
   - {id: r_upper_arm, topic: /vrpn_mocap/Body1_dynamic_R_UpperArm/pose, label: RUpperArm, role: segment, enabled: true}
-  - {id: r_elbow, topic: /vrpn_mocap/Body1_dynamic_R_Elbow/pose, label: RElbow, role: joint, enabled: true}
   - {id: r_forearm, topic: /vrpn_mocap/Body1_dynamic_R_Forearm/pose, label: RForearm, role: segment, enabled: true}
-  - {id: r_wrist, topic: /vrpn_mocap/Body1_dynamic_R_Wrist/pose, label: RWrist, role: joint, enabled: true}
   - {id: r_hand, topic: /vrpn_mocap/Body1_dynamic_R_Hand/pose, label: RHand, role: segment, enabled: true}
 
   # Left leg
   - {id: l_thigh, topic: /vrpn_mocap/Body1_dynamic_L_Thigh/pose, label: LThigh, role: segment, enabled: true}
-  - {id: l_knee, topic: /vrpn_mocap/Body1_dynamic_L_Knee/pose, label: LKnee, role: joint, enabled: true}
   - {id: l_shank, topic: /vrpn_mocap/Body1_dynamic_L_Shank/pose, label: LShank, role: segment, enabled: true}
-  - {id: l_ankle, topic: /vrpn_mocap/Body1_dynamic_L_Ankle/pose, label: LAnkle, role: joint, enabled: true}
   - {id: l_foot, topic: /vrpn_mocap/Body1_dynamic_L_Foot/pose, label: LFoot, role: segment, enabled: true}
-  - {id: l_toe, topic: /vrpn_mocap/Body1_dynamic_L_Toe/pose, label: LToe, role: landmark, enabled: true}
-  - {id: l_heel, topic: /vrpn_mocap/Body1_dynamic_L_Heel/pose, label: LHeel, role: landmark, enabled: true}
 
   # Right leg
   - {id: r_thigh, topic: /vrpn_mocap/Body1_dynamic_R_Thigh/pose, label: RThigh, role: segment, enabled: true}
-  - {id: r_knee, topic: /vrpn_mocap/Body1_dynamic_R_Knee/pose, label: RKnee, role: joint, enabled: true}
   - {id: r_shank, topic: /vrpn_mocap/Body1_dynamic_R_Shank/pose, label: RShank, role: segment, enabled: true}
-  - {id: r_ankle, topic: /vrpn_mocap/Body1_dynamic_R_Ankle/pose, label: RAnkle, role: joint, enabled: true}
   - {id: r_foot, topic: /vrpn_mocap/Body1_dynamic_R_Foot/pose, label: RFoot, role: segment, enabled: true}
-  - {id: r_toe, topic: /vrpn_mocap/Body1_dynamic_R_Toe/pose, label: RToe, role: landmark, enabled: true}
-  - {id: r_heel, topic: /vrpn_mocap/Body1_dynamic_R_Heel/pose, label: RHeel, role: landmark, enabled: true}
 
+# Lines connect recorded segment origins for visualization.
 edges:
   - [pelvis, trunk]
   - [trunk, head_neck]
-  - [head_neck, front_head]
-  - [head_neck, rear_head]
-  - [head_neck, top_head]
-  - [pelvis, l_asis]
-  - [pelvis, r_asis]
-  - [pelvis, v_sacral]
 
-  - [trunk, l_shoulder]
-  - [l_shoulder, l_upper_arm]
-  - [l_upper_arm, l_elbow]
-  - [l_elbow, l_forearm]
-  - [l_forearm, l_wrist]
-  - [l_wrist, l_hand]
+  - [trunk, l_upper_arm]
+  - [l_upper_arm, l_forearm]
+  - [l_forearm, l_hand]
 
-  - [trunk, r_shoulder]
-  - [r_shoulder, r_upper_arm]
-  - [r_upper_arm, r_elbow]
-  - [r_elbow, r_forearm]
-  - [r_forearm, r_wrist]
-  - [r_wrist, r_hand]
+  - [trunk, r_upper_arm]
+  - [r_upper_arm, r_forearm]
+  - [r_forearm, r_hand]
 
   - [pelvis, l_thigh]
-  - [l_thigh, l_knee]
-  - [l_knee, l_shank]
-  - [l_shank, l_ankle]
-  - [l_ankle, l_foot]
-  - [l_foot, l_toe]
-  - [l_foot, l_heel]
+  - [l_thigh, l_shank]
+  - [l_shank, l_foot]
 
   - [pelvis, r_thigh]
-  - [r_thigh, r_knee]
-  - [r_knee, r_shank]
-  - [r_shank, r_ankle]
-  - [r_ankle, r_foot]
-  - [r_foot, r_toe]
-  - [r_foot, r_heel]
+  - [r_thigh, r_shank]
+  - [r_shank, r_foot]
