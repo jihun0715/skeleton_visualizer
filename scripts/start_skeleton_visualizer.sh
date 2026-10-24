@@ -22,7 +22,7 @@ Usage: start_skeleton_visualizer.sh [OPTIONS]
 
 Options:
   --runtime live|bag                 Runtime preset (default: live)
-  --profile body0_dynamic|body0_static
+  --profile body0_dynamic|body0_static|body1_dynamic
                                      Skeleton graph preset (default: body0_dynamic)
   --rviz true|false                  Start RViz2 (default: true)
   --graph-config PATH                Override the graph config file
@@ -141,8 +141,8 @@ case "${runtime}" in
 esac
 
 case "${profile}" in
-  body0_dynamic|body0_static) ;;
-  *) fail "--profile must be 'body0_dynamic' or 'body0_static', got '${profile}'" ;;
+  body0_dynamic|body0_static|body1_dynamic) ;;
+  *) fail "--profile must be 'body0_dynamic', 'body0_static', or 'body1_dynamic', got '${profile}'" ;;
 esac
 
 case "${rviz}" in
