@@ -11,6 +11,7 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 
 - skeleton 상세 문서: [`src/skeleton_visualizer/README.md`](src/skeleton_visualizer/README.md)
 - IMU 상세 문서: [`src/imu_visualizer/README.md`](src/imu_visualizer/README.md)
+- bag 스켈레톤 연속성 일괄 분석: [`src/skeleton_analyzer/README.md`](src/skeleton_analyzer/README.md)
 - 구현 계획: [`docs/skeleton_visualizer_plan.md`](docs/skeleton_visualizer_plan.md),
   [`docs/imu_visualizer_plan.md`](docs/imu_visualizer_plan.md)
 - 라이선스: [MIT](LICENSE)

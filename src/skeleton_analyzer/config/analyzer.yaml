@@ -1,0 +1,6 @@
+# 이 경로 아래의 ROS 2 bag들을 재귀적으로 분석합니다. 원본 bag은 변경하지 않습니다.
+bag_root: ""
+
+# millimeter 또는 meter. 출력 지도는 항상 m 단위입니다.
+# 같은 모캡 원점/축을 사용하는 bag들만 한 번에 분석하세요.
+input_position_unit: millimeter
