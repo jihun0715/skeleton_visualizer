@@ -6,7 +6,7 @@ from .analysis import analyze_bag
 from .bag_reader import check_runtime, read_bag
 from .config import load_config
 from .discovery import discover_bags
-from .reports import make_output_directory, write_reports
+from .reports import draw_topic_log, make_output_directory, topic_log_filename, write_reports
 
 
 def percent(value: float | None) -> str:
@@ -32,6 +32,9 @@ def run(config_path: Path, output_base: Path) -> int:
         try:
             data = read_bag(path)
             report = analyze_bag(data, config.scale_to_meters)
+            topic_image = Path('topic_logs') / topic_log_filename(number, path)
+            draw_topic_log(output / topic_image, data, report)
+            report['topic_log_image'] = str(topic_image)
             del data  # Keep message buffers for only one bag at a time.
         except KeyboardInterrupt:
             interrupted = True
@@ -49,14 +52,15 @@ def run(config_path: Path, output_base: Path) -> int:
             f'(활성 Body의 {report["scored_active_topics"]}/{report["active_topics"]} 토픽 판정)',
             flush=True,
         )
-        if report['status'] == 'no_skeleton_topics':
-            print('  분석 가능한 Body PoseStamped 토픽이 없어 제외합니다.', flush=True)
+        print(f'  선택 그룹: {report["selected_group"] or "없음"}', flush=True)
+        print(f'  토픽 이미지: {output / topic_image}', flush=True)
+        if report['status'] in ('no_skeleton_topics', 'no_active_skeleton'):
+            print('  기록된 Body PoseStamped 토픽이 없어 점수를 부여하지 않습니다.', flush=True)
         for body in report['bodies']:
-            state = '' if body['active'] else ' [전체 미수신: bag 평균에서 제외]'
             print(
                 f'  {body["body_group"]}: 평균 {percent(body["mean_normal_percent"])} | '
-                f'모든 토픽 동시 정상 {percent(body["all_topics_normal_percent"])} | '
-                f'끊김 {body["dropout_episodes"]}회 / 위치 {body["located_episodes"]}회{state}',
+                f'판정 토픽 동시 정상 {percent(body["all_scored_topics_normal_percent"])} | '
+                f'끊김 {body["dropout_episodes"]}회 / 위치 {body["located_episodes"]}회',
                 flush=True,
             )
         for warning in report['warnings']:
@@ -64,7 +68,8 @@ def run(config_path: Path, output_base: Path) -> int:
     write_reports(output, config, results)
     failures = sum(result['status'] == 'error' for result in results)
     print(f'완료: {len(results) - failures} bag 처리, {failures} bag 실패', flush=True)
-    print(f'수치: {output / "topic_summary.csv"}', flush=True)
+    print(f'bag별 요약 이미지: {output / "summary.png"}', flush=True)
+    print(f'토픽별 시간 로그 이미지: {output / "topic_logs"}', flush=True)
     print(f'통합 위치 이미지: {output / "dropout_map.png"}', flush=True)
     return 130 if interrupted else (1 if failures else 0)
 

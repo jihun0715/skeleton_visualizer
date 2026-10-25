@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from skeleton_analyzer.analysis import analyze_bag, analyze_topic, estimate_period
+from skeleton_analyzer.analysis import analyze_bag, analyze_topic, estimate_period, gap_time_before
 from skeleton_analyzer.model import BagData, TopicSamples, TrunkTrack, parse_topic
 
 
@@ -68,12 +68,23 @@ class AnalysisTests(unittest.TestCase):
         report = analyze(samples(indices=[i for i in range(101) if i != 20]))
         self.assertAlmostEqual(report['topics'][0]['normal_percent'], 99)
 
-    def test_initial_final_gaps_use_full_bag(self):
+    def test_initial_final_gaps_are_excluded(self):
         report = analyze(samples(indices=range(10, 80)))
-        self.assertAlmostEqual(report['topics'][0]['normal_percent'], 70)
-        self.assertEqual([row['kind'] for row in report['gaps']], ['leading', 'trailing'])
-        self.assertIsNone(report['events'][0]['x_m'])
-        self.assertEqual(report['events'][1]['position_method'], 'last_before_trunk_gap')
+        self.assertEqual(report['topics'][0]['normal_percent'], 100)
+        self.assertAlmostEqual(report['topics'][0]['analysis_duration_s'], 0.69)
+        self.assertEqual(report['gaps'], [])
+        self.assertEqual(report['events'], [])
+
+    def test_internal_gap_uses_trimmed_denominator(self):
+        report = analyze(samples(indices=[i for i in range(10, 81) if not 40 <= i < 50]))
+        self.assertAlmostEqual(report['topics'][0]['normal_percent'], 100 * (1 - 0.1 / 0.7))
+        self.assertEqual([row['kind'] for row in report['gaps']], ['internal'])
+
+    def test_each_topic_has_its_own_trimmed_window(self):
+        report = analyze(samples(), samples('LHand', range(20, 81)))
+        self.assertEqual([row['normal_percent'] for row in report['topics']], [100, 100])
+        self.assertEqual(report['gaps'], [])
+        self.assertAlmostEqual(report['spatial_exposure']['window_s'], 0.6)
 
     def test_phase_offset_at_boundaries_not_a_gap(self):
         topic = samples(indices=range(100))
@@ -87,11 +98,11 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(row['duplicate_timestamps'], 2)
         self.assertEqual(row['out_of_order_messages'], 100)
 
-    def test_zero_messages_is_zero_but_few_is_unknown(self):
-        empty = analyze(samples(indices=[]))['topics'][0]
+    def test_zero_messages_and_few_are_unknown_not_zero(self):
+        empty = analyze_topic(samples(indices=[]), EPOCH, EPOCH + 100 * PERIOD)
         short = analyze(samples(indices=[0, 1, 2]))['topics'][0]
-        self.assertEqual(empty['normal_percent'], 0)
-        self.assertEqual(empty['status'], 'no_messages')
+        self.assertIsNone(empty.normal_percent)
+        self.assertEqual(empty.status, 'no_messages')
         self.assertIsNone(short['normal_percent'])
         self.assertEqual(short['status'], 'insufficient_samples')
         self.assertIsNone(short['gap_count'])
@@ -101,6 +112,8 @@ class AnalysisTests(unittest.TestCase):
         result = analyze_topic(topic, EPOCH, EPOCH)
         self.assertIsNone(result.normal_percent)
         self.assertEqual(result.status, 'zero_duration')
+        self.assertEqual(result.first_ns, EPOCH)
+        self.assertEqual(result.last_ns, EPOCH)
 
     def test_regular_loss_cannot_reveal_real_hardware_hz(self):
         row = analyze(samples(indices=range(0, 101, 2)))['topics'][0]
@@ -136,7 +149,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(report['events'][0]['duration_s'], 0.15)
         self.assertEqual(report['events'][0]['position_method'], 'trunk_near_onset')
         self.assertEqual(len(report['events'][0]['affected_topics']), 2)
-        self.assertAlmostEqual(report['bodies'][0]['all_topics_normal_percent'], 85)
+        self.assertAlmostEqual(report['bodies'][0]['all_scored_topics_normal_percent'], 85)
         self.assertAlmostEqual(report['mean_normal_percent'], (100 + 90 + 90) / 3)
 
     def test_disjoint_episodes_stay_separate(self):
@@ -149,7 +162,8 @@ class AnalysisTests(unittest.TestCase):
             samples(body='Body1_dynamic'), samples(body='Body0_static'),
             samples(namespace='/vrpn_mocap'),
         ):
-            event = analyze(hand, other_trunk)['events'][0]
+            # Ensure the target group wins selection without borrowing its Trunk.
+            event = analyze(hand, samples('RHand'), other_trunk)['events'][0]
             self.assertIsNone(event['x_m'])
             self.assertEqual(event['position_method'], 'no_trunk')
 
@@ -184,20 +198,23 @@ class AnalysisTests(unittest.TestCase):
         report = analyze(samples(), samples(body='Body0_static', indices=[]))
         self.assertEqual(report['mean_normal_percent'], 100)
         self.assertEqual(report['active_body_groups'], 1)
-        self.assertEqual(report['bodies'][1]['mean_normal_percent'], 0)
-        self.assertFalse(report['bodies'][1]['active'])
+        self.assertEqual(len(report['bodies']), 1)
+        self.assertEqual(len(report['topics']), 1)
+        self.assertEqual(report['selection']['inactive_group_count'], 1)
 
-    def test_absent_topic_in_active_body_included_in_score(self):
+    def test_absent_topic_in_selected_body_is_na_not_zero(self):
         report = analyze(samples(), samples('LHand', []))
-        self.assertEqual(report['mean_normal_percent'], 50)
-        self.assertEqual(report['bodies'][0]['all_topics_normal_percent'], 0)
+        self.assertEqual(report['mean_normal_percent'], 100)
+        self.assertEqual(report['bodies'][0]['unscored_topics'], 1)
+        self.assertIsNone(report['topics'][0]['normal_percent'])
+        self.assertEqual(report['bodies'][0]['all_scored_topics_normal_percent'], 100)
         self.assertEqual(report['events'], [])  # No known dropout onset for never-published topic.
 
     def test_unscored_topic_is_disclosed(self):
         report = analyze(samples(), samples('LHand', [0, 1]))
         self.assertEqual(report['active_topics'], 2)
         self.assertEqual(report['scored_active_topics'], 1)
-        self.assertIsNone(report['bodies'][0]['all_topics_normal_percent'])
+        self.assertEqual(report['bodies'][0]['all_scored_topics_normal_percent'], 100)
         self.assertEqual(report['bodies'][0]['unscored_topics'], 1)
         self.assertTrue(report['warnings'])
 
@@ -205,6 +222,94 @@ class AnalysisTests(unittest.TestCase):
         report = analyze()
         self.assertIsNone(report['mean_normal_percent'])
         self.assertEqual(report['status'], 'no_skeleton_topics')
+
+    def test_inactive_only_bag_has_no_zero_percent_rows(self):
+        report = analyze(samples(indices=[], body='Body0_static'))
+        self.assertEqual(report['status'], 'no_active_skeleton')
+        self.assertEqual(report['topics'], [])
+        self.assertIsNone(report['mean_normal_percent'])
+
+    def test_body1_dynamic_selected_without_inactive_body0_rows(self):
+        report = analyze(samples(body='Body1_dynamic'), samples(body='Body0_static', indices=[]),
+                         samples(body='Body1_static', indices=[]), samples(indices=[]))
+        self.assertEqual(report['selected_group'], '/Body1_dynamic')
+        self.assertEqual(len(report['bodies']), 1)
+        self.assertTrue(all(row['body_group'] == '/Body1_dynamic' for row in report['topics']))
+
+    def test_largest_active_group_wins_with_warning(self):
+        report = analyze(samples(body='Body1_dynamic'), samples(body='Body0_static', indices=range(10)))
+        self.assertEqual(report['selected_group'], '/Body1_dynamic')
+        self.assertEqual(len(report['selection']['active_candidates']), 2)
+        self.assertEqual(len(report['topics']), 1)
+        self.assertTrue(report['warnings'])
+
+    def test_selection_tie_is_deterministic(self):
+        report = analyze(samples(body='Body1_dynamic'), samples(body='Body0_dynamic'))
+        self.assertEqual(report['selected_group'], '/Body0_dynamic')
+
+
+class ExposureTests(unittest.TestCase):
+    def test_time_weighted_normal_and_dropout_share(self):
+        report = analyze(samples(), samples('LHand', [i for i in range(101) if not 40 <= i < 50]))
+        exposure = report['spatial_exposure']
+        self.assertAlmostEqual(exposure['normal_s'], 0.9)
+        self.assertAlmostEqual(exposure['dropout_s'], 0.1)
+        self.assertAlmostEqual(exposure['unlocated_s'], 0)
+        self.assertEqual(len(exposure['cells']), 1)
+
+    def test_overlapping_joint_gaps_not_double_counted(self):
+        exposure = analyze(
+            samples(), samples('LHand', [i for i in range(101) if not 40 <= i < 50]),
+            samples('RHand', [i for i in range(101) if not 45 <= i < 55]),
+        )['spatial_exposure']
+        self.assertAlmostEqual(exposure['normal_s'], 0.85)
+        self.assertAlmostEqual(exposure['dropout_s'], 0.15)
+
+    def test_unknown_trunk_gap_is_not_normal_exposure(self):
+        exposure = analyze(samples(indices=[i for i in range(101) if not 40 <= i < 50]))['spatial_exposure']
+        self.assertAlmostEqual(exposure['normal_s'], 0.9)
+        self.assertAlmostEqual(exposure['dropout_s'], 0)
+        self.assertAlmostEqual(exposure['unlocated_s'], 0.1)
+
+    def test_unknown_trunk_never_invents_positions(self):
+        exposure = analyze(samples('LHand'))['spatial_exposure']
+        self.assertEqual(exposure['cells'], [])
+        self.assertAlmostEqual(exposure['unlocated_s'], 1)
+
+    def test_common_window_excludes_topic_edges(self):
+        hand = samples('LHand', [i for i in range(20, 81) if not 40 <= i < 50])
+        exposure = analyze(samples(), hand)['spatial_exposure']
+        self.assertAlmostEqual(exposure['window_s'], 0.6)
+        self.assertAlmostEqual(exposure['normal_s'], 0.5)
+        self.assertAlmostEqual(exposure['dropout_s'], 0.1)
+
+    def test_different_hz_produce_same_time_ratio(self):
+        trunk = samples(indices=range(201))
+        hand = samples('LHand', [i for i in range(201) if not 80 <= i < 100])
+        for topic in (trunk, hand):
+            topic.times = array('q', [EPOCH + (t - EPOCH) // 2 for t in topic.times])
+        trunk.trunk.times = array('q', trunk.times)
+        exposure = analyze(trunk, hand)['spatial_exposure']
+        self.assertAlmostEqual(exposure['normal_s'], 0.9)
+        self.assertAlmostEqual(exposure['dropout_s'], 0.1)
+
+    def test_duplicate_and_reverse_coordinates_not_double_counted(self):
+        exposure = analyze(samples(indices=list(reversed(range(101))) + [40, 50]))['spatial_exposure']
+        self.assertAlmostEqual(exposure['normal_s'], 1)
+        self.assertAlmostEqual(exposure['unlocated_s'], 0)
+
+    def test_frame_change_is_unlocated(self):
+        trunk = samples()
+        trunk.trunk.frames.add('another_frame')
+        exposure = analyze(trunk)['spatial_exposure']
+        self.assertEqual(exposure['cells'], [])
+        self.assertAlmostEqual(exposure['unlocated_s'], 1)
+
+    def test_cumulative_gap_time_at_boundaries(self):
+        gaps = [{'start_ns': EPOCH + 10, 'end_ns': EPOCH + 20},
+                {'start_ns': EPOCH + 30, 'end_ns': EPOCH + 40}]
+        actual = gap_time_before(np.array([EPOCH + i for i in (0, 10, 15, 20, 25, 30, 40, 50)]), gaps)
+        np.testing.assert_array_equal(actual, [0, 0, 5, 10, 10, 10, 20, 20])
 
 
 if __name__ == '__main__':

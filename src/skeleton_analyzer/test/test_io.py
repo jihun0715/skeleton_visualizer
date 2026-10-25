@@ -1,5 +1,4 @@
 from contextlib import redirect_stdout, redirect_stderr
-import csv
 import importlib.util
 import io
 import json
@@ -12,9 +11,12 @@ from skeleton_analyzer import cli
 from skeleton_analyzer.config import Config, load_config, validate_config
 from skeleton_analyzer.discovery import discover_bags
 from skeleton_analyzer.bag_reader import storage_for
-from skeleton_analyzer.reports import make_output_directory, write_reports
+from skeleton_analyzer.reports import (
+    aggregate_cells, draw_topic_log, make_output_directory, plot_times, topic_log_filename, write_reports,
+)
+from skeleton_analyzer.model import BagData
 
-from test_analysis import analyze, samples
+from test_analysis import EPOCH, PERIOD, analyze, samples
 
 
 HAS_YAML = importlib.util.find_spec('yaml') is not None
@@ -120,31 +122,38 @@ class ConfigTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_PLOT, 'Matplotlib not installed in this test environment')
 class ReportTests(unittest.TestCase):
-    def test_tables_json_and_headless_png(self):
-        report = analyze(samples(indices=[i for i in range(101) if i != 40]))
+    def test_json_and_headless_png_without_csv(self):
+        topic = samples(indices=[i for i in range(101) if i != 40])
+        report = analyze(topic)
+        data = BagData(Path('/bags/test'), EPOCH, EPOCH + 100 * PERIOD, {topic.key.name: topic})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             output = make_output_directory(root)
+            image = output / 'topic_logs' / topic_log_filename(1, data.path)
+            draw_topic_log(image, data, report)
             write_reports(output, Config(root), [report])
-            self.assertEqual((output / 'dropout_map.png').read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
-            with (output / 'topic_summary.csv').open(encoding='utf-8-sig') as stream:
-                rows = list(csv.DictReader(stream))
-            self.assertEqual(len(rows), 1)
-            self.assertAlmostEqual(float(rows[0]['normal_percent']), 99)
+            for path in (output / 'dropout_map.png', output / 'summary.png', image):
+                self.assertEqual(path.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual(list(output.rglob('*.csv')), [])
             document = json.loads((output / 'report.json').read_text(encoding='utf-8'))
             self.assertEqual(document['config']['output_position_unit'], 'meter')
             self.assertEqual(document['bags'][0]['events'][0]['x_m'], 1)
-            self.assertEqual(len(list(output.iterdir())), 7)
+            self.assertEqual(document['schema_version'], 2)
+            self.assertAlmostEqual(document['bags'][0]['topics'][0]['normal_percent'], 99)
 
-    def test_empty_results_still_produce_map_and_csv_headers(self):
+    def test_empty_results_still_produce_images_without_fake_zero_score(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             write_reports(output, Config(output), [analyze()])
             self.assertTrue((output / 'dropout_map.png').is_file())
-            with (output / 'dropout_events.csv').open(encoding='utf-8-sig') as stream:
-                reader = csv.DictReader(stream)
-                self.assertEqual(list(reader), [])
-                self.assertIn('position_method', reader.fieldnames)
+            self.assertTrue((output / 'summary.png').is_file())
+            self.assertEqual(list(output.glob('*.csv')), [])
+
+    def test_topic_log_handles_no_messages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'empty.png'
+            draw_topic_log(path, BagData(Path('/empty'), EPOCH, EPOCH + PERIOD, {}), analyze())
+            self.assertTrue(path.is_file())
 
 
 class CliTests(unittest.TestCase):
@@ -158,6 +167,7 @@ class CliTests(unittest.TestCase):
                     patch.object(cli, 'check_runtime'), \
                     patch.object(cli, 'read_bag', side_effect=[ValueError('broken'), object()]), \
                     patch.object(cli, 'analyze_bag', return_value=good_report), \
+                    patch.object(cli, 'draw_topic_log'), \
                     patch.object(cli, 'write_reports') as reports, \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 if not HAS_PLOT:
@@ -165,6 +175,44 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(cli.run(Path('config.yaml'), Path(directory)), 1)
                 saved = reports.call_args.args[2]
                 self.assertEqual([row['status'] for row in saved], ['error', 'ok'])
+
+    @unittest.skipUnless(HAS_PLOT, 'Matplotlib needed for CLI')
+    def test_real_image_pipeline_with_recorded_sample_fixture(self):
+        topic = samples(body='Body1_dynamic')
+        inactive = samples(body='Body0_static', indices=[])
+        data = BagData(Path('/bags/body1'), EPOCH, EPOCH + 100 * PERIOD,
+                       {topic.key.name: topic, inactive.key.name: inactive})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(cli, 'load_config', return_value=Config(root)), \
+                    patch.object(cli, 'discover_bags', return_value=[data.path]), \
+                    patch.object(cli, 'check_runtime'), patch.object(cli, 'read_bag', return_value=data), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.run(Path('config.yaml'), root), 0)
+            output = next(root.iterdir())
+            report = json.loads((output / 'report.json').read_text(encoding='utf-8'))
+            self.assertEqual(report['bags'][0]['selected_group'], '/Body1_dynamic')
+            self.assertEqual(len(report['bags'][0]['topics']), 1)
+            self.assertTrue((output / report['bags'][0]['topic_log_image']).is_file())
+            self.assertEqual(len(list(output.rglob('*.png'))), 3)
+            self.assertEqual(list(output.rglob('*.csv')), [])
+
+
+class MapAndCliEdgeTests(unittest.TestCase):
+    def test_aggregate_ratio_weights_visit_time_not_bag_count(self):
+        def bag(good, bad):
+            return {'spatial_exposure': {'cells': [
+                {'ix': 0, 'iy': 0, 'normal_s': good, 'dropout_s': bad,
+                 'normal_x_m': 0.1, 'normal_y_m': 0.1},
+            ]}}
+        cell = aggregate_cells([bag(0.9, 0.1), bag(9, 0)])[0]
+        self.assertAlmostEqual(cell['dropout_percent'], 1)  # Not (10% + 0%) / 2.
+
+    def test_raster_decimation_keeps_visible_gaps(self):
+        times = [EPOCH + i * PERIOD for i in range(10000) if not 4000 <= i < 5000]
+        plotted = plot_times(times, EPOCH, 10000 * PERIOD, resolution=1000)
+        self.assertFalse(any(40 <= time < 50 for time in plotted))
+        self.assertLessEqual(len(plotted), 1001)
 
     def test_config_error_reported_cleanly(self):
         with patch.object(cli, 'run', side_effect=ValueError('bad config')), \
