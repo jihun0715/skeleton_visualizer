@@ -13,11 +13,19 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 - IMU 상세 문서: [`src/imu_visualizer/README.md`](src/imu_visualizer/README.md)
 - bag 스켈레톤 연속성 일괄 분석: [`src/skeleton_analyzer/README.md`](src/skeleton_analyzer/README.md)
 - IMU 4개 → mocap 학습 데이터셋: [`src/dataset_forming/README.md`](src/dataset_forming/README.md)
+- IMU 4개 → posture 학습·평가·GT 비교: [`src/posture_estimator/README.md`](src/posture_estimator/README.md)
 - 구현 계획: [`docs/skeleton_visualizer_plan.md`](docs/skeleton_visualizer_plan.md),
   [`docs/imu_visualizer_plan.md`](docs/imu_visualizer_plan.md)
 - 라이선스: [MIT](LICENSE)
 
 ## 핵심 동작
+
+Posture 모델의 Docker 환경은 workspace 최상위 `Dockerfile`로 만듭니다.
+`./scripts/docker_build.sh` 이후 `./scripts/docker.sh --dataset /path/to/dataset`을
+실행하면 `/posture_estimator`에서 학습하고 `/dataset`의 NPZ를 읽습니다.
+GT/예측 GUI 비교에는 컨테이너 실행 시 `--gui`, 테스트 시 `--visualize`를 사용합니다.
+구체적인 학습·테스트 명령과 데이터 계약은 위 posture_estimator 문서에 있습니다.
+이 패키지는 ROS 없이 실행하는 별도 Python 패키지이며 colcon 빌드에서는 제외됩니다.
 
 학습 데이터셋을 만들려면 `./scripts/form_dataset.sh /path/to/Soccer_Mocap`을 실행합니다.
 기본 출력은 `dataset/`의 50Hz·1초 NPZ이며, IMU 1/2/3/4와 자동 선택한 mocap 그룹을

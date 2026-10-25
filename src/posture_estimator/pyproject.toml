@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "posture-estimator"
+version = "0.1.0"
+description = "Four-IMU sequence regression of pelvis-relative mocap segment origins"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.6,<3",
+    "numpy>=1.24,<3",
+    "tqdm>=4.66,<5",
+    "matplotlib>=3.8,<4",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<9"]
+
+[project.scripts]
+posture-train = "posture_estimator.train:main"
+posture-test = "posture_estimator.test:main"
+
+[tool.setuptools.packages.find]
+include = ["posture_estimator*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

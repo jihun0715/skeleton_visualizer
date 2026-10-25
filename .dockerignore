@@ -1,0 +1,16 @@
+# 학습 패키지만 빌드 컨텍스트에 포함 (데이터셋/로그/다른 ROS 패키지 제외)
+**
+!Dockerfile
+!src/
+!src/posture_estimator/
+!src/posture_estimator/**
+
+**/.DS_Store
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+**/*.egg-info/
+**/.venv/
+**/runs/
+**/build/
+**/dist/

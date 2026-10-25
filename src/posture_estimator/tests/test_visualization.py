@@ -1,0 +1,117 @@
+"""Viewer contracts and actual headless export checks."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from posture_estimator.skeleton import skeleton_edges
+from posture_estimator.visualization import GT_COLOR, PREDICTION_COLOR, visualize_sequence
+
+
+class SkeletonTests(unittest.TestCase):
+    def test_subset_and_names_are_mapped_in_supplied_order(self):
+        names = ["L_Shank", "Pelvis", "LThigh", "Head/Neck", "Trunk", "Unknown"]
+        self.assertEqual(skeleton_edges(names), [(1, 4), (4, 3), (1, 2), (2, 0)])
+
+    def test_duplicate_aliases_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unique"):
+            skeleton_edges(["LThigh", "L_Thigh"])
+
+
+class VisualizationTests(unittest.TestCase):
+    def setUp(self):
+        self.names = ["Pelvis", "LThigh", "LShank", "LFoot"]
+        self.target = np.array([
+            [[0, 0, 0], [0.1, 0, -0.1], [0.12, 0, -0.5], [0.15, 0, -0.9]],
+            [[0, 0, 0], [0.1, 0, -0.1], [0.12, 0.2, -0.5], [0.15, 0.3, -0.8]],
+        ])
+        self.prediction = self.target + np.array([0.03, 0.02, 0.01])
+
+    def test_headless_png_overlay_uses_shared_equal_axes(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "nested" / "overlay.png"
+            figure, animation = visualize_sequence(
+                self.target, self.prediction, self.names, output=output, show=False,
+                times=np.array([5.0, 5.02]),
+            )
+            self.assertIsNone(animation)
+            with Image.open(output) as image:
+                self.assertEqual(image.format, "PNG")
+                self.assertGreater(image.width, 500)
+                self.assertGreater(np.asarray(image).std(), 10)
+            axes = figure.axes[0]
+            limits = np.array([axes.get_xlim3d(), axes.get_ylim3d(), axes.get_zlim3d()])
+            self.assertTrue(np.allclose(np.diff(limits, axis=1), np.diff(limits, axis=1)[0]))
+            all_points = np.concatenate((self.target, self.prediction), axis=0)
+            self.assertTrue(np.all(all_points >= limits[:, 0]))
+            self.assertTrue(np.all(all_points <= limits[:, 1]))
+            self.assertEqual(axes.lines[0].get_color(), GT_COLOR)
+            self.assertEqual(axes.lines[1].get_color(), PREDICTION_COLOR)
+            np.testing.assert_array_equal(np.array(axes.lines[0].get_data_3d()).T, self.target[0])
+            np.testing.assert_array_equal(np.array(axes.lines[1].get_data_3d()).T, self.prediction[0])
+
+    def test_gif_has_multiple_frames_and_fixed_limits(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "overlay.gif"
+            figure, animation = visualize_sequence(
+                self.target, self.prediction, self.names, output=output, show=False,
+            )
+            limits_before = figure.axes[0].get_w_lims()
+            animation._func(1)
+            self.assertEqual(figure.axes[0].get_w_lims(), limits_before)
+            with Image.open(output) as image:
+                self.assertEqual(image.n_frames, 2)
+
+    def test_y_up_preserves_input_coordinates(self):
+        figure, _ = visualize_sequence(self.target, self.prediction, self.names, show=False, up_axis="y")
+        np.testing.assert_array_equal(np.array(figure.axes[0].lines[0].get_data_3d()).T, self.target[0])
+        self.assertEqual(figure.axes[0].get_ylabel(), "Y (m)")
+
+    def test_validation_rejects_wrong_shape_nonfinite_and_bad_times(self):
+        invalid = self.prediction.copy()
+        invalid[0, 0, 0] = np.nan
+        cases = [
+            (self.target[0], self.prediction[0], self.names, {}),
+            (self.target, self.prediction[:, :2], self.names, {}),
+            (self.target, invalid, self.names, {}),
+            (self.target, self.prediction, self.names[:-1], {}),
+            (self.target, self.prediction, self.names, {"times": np.array([1.0, 1.0])}),
+            (self.target, self.prediction, self.names, {"sample_rate_hz": 0}),
+            (self.target, self.prediction, self.names, {"up_axis": "x"}),
+        ]
+        for target, prediction, names, kwargs in cases:
+            with self.subTest(kwargs=kwargs, shape=target.shape):
+                with self.assertRaises(ValueError):
+                    visualize_sequence(target, prediction, names, show=False, **kwargs)
+
+    def test_missing_display_is_reported(self):
+        with patch("posture_estimator.visualization.sys.platform", "linux"):
+            with patch.dict("os.environ", {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, "needs a display"):
+                    visualize_sequence(self.target, self.prediction, self.names, show=True)
+
+    def test_single_unknown_segment_is_still_visible(self):
+        figure, _ = visualize_sequence(
+            np.zeros((1, 1, 3)), np.ones((1, 1, 3)) * 0.01, ["Custom"], show=False,
+        )
+        figure.canvas.draw()
+        self.assertEqual(len(figure.axes[0].lines), 2)
+
+    def test_displayed_error_excludes_pelvis_and_handles_root_only(self):
+        target = np.zeros((1, 2, 3))
+        prediction = np.array([[[1.0, 0, 0], [0.03, 0.04, 0]]])
+        figure, _ = visualize_sequence(target, prediction, ["Pelvis", "LThigh"], show=False)
+        self.assertIn("Mean origin error 50.0 mm", figure.axes[0].get_title())
+        figure, _ = visualize_sequence(target[:, :1], prediction[:, :1], ["Pelvis"], show=False)
+        self.assertIn("Mean origin error 0.0 mm", figure.axes[0].get_title())
+
+
+if __name__ == "__main__":
+    unittest.main()

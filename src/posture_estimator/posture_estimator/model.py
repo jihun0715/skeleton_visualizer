@@ -1,0 +1,85 @@
+"""Paper-inspired temporal encoder, independently implemented with PyTorch.
+
+IMUPoser (Mollyn et al., CHI 2023), Section 4.1, motivates the FC/BiLSTM
+encoder. This model directly regresses segment XYZ, without SMPL or any
+IMUPoser source, weights, rotation refinement, or forward-kinematics module.
+"""
+
+from dataclasses import asdict, dataclass
+
+import torch
+from torch import nn
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    input_dim: int = 48
+    num_segments: int = 15
+    root_index: int = 0
+    embedding_size: int = 512
+    hidden_size: int = 512
+    num_layers: int = 2
+    dropout: float = 0.2
+
+    def __post_init__(self):
+        for key in ("input_dim", "num_segments", "embedding_size", "hidden_size", "num_layers"):
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{key} must be a positive integer")
+        if self.num_segments < 2 or not 0 <= self.root_index < self.num_segments:
+            raise ValueError("At least two segments and a valid root_index are required")
+        if not 0 <= self.dropout < 1:
+            raise ValueError("dropout must be in [0, 1)")
+
+    def to_dict(self):
+        return asdict(self)
+
+
+class TemporalBackbone(nn.Module):
+    """Returns one feature per frame; bidirectional, so uses the full window."""
+
+    def __init__(self, config: ModelConfig):
+        super().__init__()
+        self.input_projection = nn.Sequential(
+            nn.Linear(config.input_dim, config.embedding_size),
+            nn.ReLU(),
+            nn.Dropout(config.dropout),
+        )
+        self.temporal_encoder = nn.LSTM(
+            input_size=config.embedding_size,
+            hidden_size=config.hidden_size,
+            num_layers=config.num_layers,
+            batch_first=True,
+            bidirectional=True,
+            dropout=config.dropout if config.num_layers > 1 else 0.0,
+        )
+        self.output_dim = 2 * config.hidden_size
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        features, _ = self.temporal_encoder(self.input_projection(inputs))
+        return features
+
+
+class PoseEstimator(nn.Module):
+    """Separate backbone and pose head; the pelvis is exactly zero by design."""
+
+    def __init__(self, config: ModelConfig):
+        super().__init__()
+        self.config = config
+        self.backbone = TemporalBackbone(config)
+        self.pose_head = nn.Linear(self.backbone.output_dim, (config.num_segments - 1) * 3)
+        self.register_buffer(
+            "nonroot_indices",
+            torch.tensor([i for i in range(config.num_segments) if i != config.root_index]),
+        )
+
+    def forward_features(self, inputs: torch.Tensor) -> torch.Tensor:
+        if inputs.ndim != 3 or inputs.shape[-1] != self.config.input_dim:
+            raise ValueError(f"Expected [batch,time,{self.config.input_dim}], got {tuple(inputs.shape)}")
+        return self.backbone(inputs)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        features = self.forward_features(inputs)
+        nonroot = self.pose_head(features).reshape(*inputs.shape[:2], -1, 3)
+        pose = nonroot.new_zeros((*inputs.shape[:2], self.config.num_segments, 3))
+        return pose.index_copy(2, self.nonroot_indices, nonroot)

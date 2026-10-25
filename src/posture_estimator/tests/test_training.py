@@ -1,0 +1,173 @@
+"""Numerical regression and CPU train/checkpoint/test workflow checks."""
+
+import json
+import math
+
+import numpy as np
+import pytest
+import torch
+
+from posture_estimator.losses import PoseLoss
+from posture_estimator.metrics import PoseMetrics
+from posture_estimator.model import ModelConfig, PoseEstimator
+from posture_estimator.runtime import load_checkpoint
+from posture_estimator.test import main as evaluate_main
+from posture_estimator.train import main as train_main
+from test_data import save_window, window_payload
+
+
+@pytest.fixture(autouse=True)
+def single_cpu_thread():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(previous)
+
+
+def test_nonzero_root_index_is_exact_zero_and_nonroot_loss_trains_backbone():
+    torch.manual_seed(7)
+    config = ModelConfig(num_segments=4, root_index=2, embedding_size=8,
+                         hidden_size=6, num_layers=2, dropout=0.0)
+    model = PoseEstimator(config)
+    inputs = torch.randn(2, 5, 48)
+    prediction = model(inputs)
+    assert prediction.shape == (2, 5, 4, 3)
+    assert torch.count_nonzero(prediction[:, :, 2]) == 0
+    assert model.forward_features(inputs).shape == (2, 5, 12)
+    target = torch.full_like(prediction, 0.4)
+    target[:, :, 2] = 0
+    PoseLoss(root_index=2, sample_rate_hz=50)(prediction, target)["total"].backward()
+    for parameter in (
+        model.pose_head.weight,
+        model.backbone.input_projection[0].weight,
+        model.backbone.temporal_encoder.weight_ih_l0,
+        model.backbone.temporal_encoder.weight_ih_l0_reverse,
+    ):
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad).all()
+        assert parameter.grad.abs().sum() > 0
+
+
+def test_velocity_loss_uses_seconds_and_excludes_root_from_loss_and_gradient():
+    target = torch.zeros(1, 3, 3, 3)
+    # GT is moving quickly; matching its velocity must not be discouraged.
+    target[0, :, 0, 0] = torch.tensor([0., 2., 4.])
+    target[0, :, 2, 0] = torch.tensor([1., 3., 5.])
+    prediction = target.clone()
+    prediction[0, :, (0, 2), 0] += torch.tensor([0., 0.1, 0.2])[:, None]
+    prediction[0, :, 1] = 1000  # Root must not dilute or inflate either loss.
+    prediction.requires_grad_()
+    loss = PoseLoss(root_index=1, sample_rate_hz=10.0, velocity_weight=0.2)(prediction, target)
+    expected_position = (0.1**2 + 0.2**2) / 9
+    expected_velocity = 1.0 / 3  # 0.1 m/frame * 10 frames/second, in x only.
+    assert loss["position"].item() == pytest.approx(expected_position, rel=1e-5)
+    assert loss["velocity"].item() == pytest.approx(expected_velocity, rel=1e-5)
+    assert loss["total"].item() == pytest.approx(expected_position + 0.2 * expected_velocity, rel=1e-5)
+    loss["total"].backward()
+    assert torch.count_nonzero(prediction.grad[:, :, 1]) == 0
+    assert prediction.grad[:, :, (0, 2)].abs().sum() > 0
+
+
+def test_velocity_loss_is_zero_for_correct_moving_trajectory_with_constant_offset():
+    target = torch.zeros(1, 4, 2, 3)
+    target[0, :, 1, 0] = torch.tensor([0., 1., 4., 9.])
+    prediction = target.clone()
+    prediction[:, :, 1] += 0.5
+    losses = PoseLoss(root_index=0, sample_rate_hz=50, velocity_weight=1.0)(prediction, target)
+    assert losses["position"].item() == pytest.approx(0.25)
+    assert losses["velocity"].item() == pytest.approx(0.0)
+
+
+def test_metric_units_root_exclusion_and_batch_weighting():
+    metrics = PoseMetrics(["LThigh", "Pelvis", "Trunk"], root_index=1)
+    target = torch.zeros(2, 2, 3, 3)
+    prediction = target.clone()
+    prediction[:, :, 0] = torch.tensor([0.03, 0.04, 0.0])
+    prediction[:, :, 1, 0] = 10.0
+    prediction[:, :, 2, 0] = 0.1
+    metrics.update(prediction[:1], target[:1])
+    metrics.update(prediction[1:], target[1:])
+    result = metrics.compute()
+    assert result["mpjpe_mm"] == pytest.approx(75.0)
+    assert result["lower_body_mpjpe_mm"] == pytest.approx(50.0)
+    assert result["coordinate_rmse_mm"] == pytest.approx(math.sqrt(0.0125 / 6) * 1000)
+    assert result["per_segment_mm"]["Pelvis"] == pytest.approx(10000.0)
+    assert result["windows"] == 2
+    assert result["window_frames"] == 4
+
+
+def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys):
+    # Separate paths are supplied explicitly; no dataset split is performed by the package.
+    training = tmp_path / "training" / "bag"
+    validation = tmp_path / "validation" / "bag"
+    testing = tmp_path / "testing" / "bag"
+    segments = ("LThigh", "Pelvis", "LShank")
+    payload = window_payload(segments=segments, frames=6)
+    for directory, count in ((training, 2), (validation, 1), (testing, 2)):
+        for index in range(count):
+            save_window(directory / f"window{index:05d}.npz", payload)
+    run = tmp_path / "run"
+    train_main([
+        "--train-dir", str(training), "--val-dir", str(validation),
+        "--output", str(run), "--epochs", "2", "--batch-size", "2",
+        "--num-workers", "0", "--device", "cpu", "--embedding-size", "8",
+        "--hidden-size", "8", "--num-layers", "1", "--dropout", "0",
+        "--learning-rate", "0.01", "--velocity-weight", "0.001",
+    ])
+    checkpoint, model = load_checkpoint(run / "last.pt")
+    assert checkpoint["epoch"] == 2
+    assert checkpoint["selection"] == "val_mpjpe_mm"
+    assert checkpoint["schema"]["root_index"] == 1
+    assert len(checkpoint["history"]) == 2
+    assert (run / "best.pt").is_file()
+    with torch.no_grad():
+        prediction_before = model(torch.from_numpy(payload["x"])[None])
+    assert torch.count_nonzero(prediction_before[:, :, 1]) == 0
+
+    # Resume exercises safe checkpoint loading plus optimizer/RNG/history restoration.
+    train_main([
+        "--train-dir", str(training), "--val-dir", str(validation),
+        "--output", str(run), "--epochs", "3", "--batch-size", "2",
+        "--num-workers", "0", "--device", "cpu", "--resume", str(run / "last.pt"),
+    ])
+    resumed, resumed_model = load_checkpoint(run / "last.pt")
+    assert resumed["epoch"] == 3
+    assert resumed["model_config"] == checkpoint["model_config"]
+    assert resumed["train_config"] == checkpoint["train_config"]
+    assert [entry["epoch"] for entry in resumed["history"]] == [1, 2, 3]
+    assert not torch.equal(resumed_model.pose_head.weight, model.pose_head.weight)
+
+    output = tmp_path / "evaluation"
+    image = tmp_path / "overlay.png"
+    evaluate_main([
+        "--checkpoint", str(run / "last.pt"), "--test-dir", str(testing),
+        "--output", str(output), "--batch-size", "1", "--num-workers", "0",
+        "--device", "cpu", "--save-predictions", "--visualization-output", str(image),
+    ])
+    results = json.loads((output / "metrics.json").read_text())
+    assert results["windows"] == 2
+    assert results["window_frames"] == 12
+    assert results["epoch"] == 3
+    assert math.isfinite(results["mpjpe_mm"])
+    predictions = sorted((output / "predictions").glob("*.npz"))
+    assert len(predictions) == 2
+    with np.load(predictions[0], allow_pickle=False) as data:
+        assert data["pred_pose"].shape == (6, 3, 3)
+        np.testing.assert_array_equal(data["target_pose"], payload["pose"])
+        np.testing.assert_array_equal(data["pred_pose"][:, 1], 0)
+    with np.load(output / "preview.npz", allow_pickle=False) as preview:
+        # Repeated timestamps are averaged for display, not counted twice.
+        assert preview["pred_pose"].shape == (6, 3, 3)
+        assert np.all(np.diff(preview["time"]) > 0)
+    assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert image.stat().st_size > 1000
+    streams = capsys.readouterr()
+    assert "Train 1/2" in streams.err
+    assert "Test" in streams.err
+
+
+def test_identical_train_and_validation_files_rejected(tmp_path):
+    path = save_window(tmp_path / "sample.npz")
+    with pytest.raises(SystemExit) as error:
+        train_main(["--train-dir", str(path), "--val-dir", str(path), "--device", "cpu"])
+    assert error.value.code == 2
