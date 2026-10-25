@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -95,6 +96,35 @@ class InterpolationTests(unittest.TestCase):
 
 
 class StreamTests(unittest.TestCase):
+    def test_covariance_policy_preserves_raw_measurements(self):
+        data = Stream('imu')
+        vector = SimpleNamespace(x=-.0980665, y=-.20593965, z=.44129925)
+        quaternion = SimpleNamespace(x=.7474, y=-.2202, z=.5999, w=.1813)
+        for nanos in (0, 20_000_000):
+            message = SimpleNamespace(
+                header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=nanos), frame_id='imu_1'),
+                linear_acceleration=vector, orientation=quaternion, angular_velocity=vector,
+                linear_acceleration_covariance=[-1] + [0] * 8,
+                orientation_covariance=[-1] + [0] * 8,
+                angular_velocity_covariance=[-1] + [0] * 8,
+            )
+            data.append(message, EPOCH + nanos)
+        strict = data.arrays(Config(ignore_imu_covariance=False))
+        for array in strict[1:]:
+            self.assertTrue(np.isnan(array).all())
+        detail = data.diagnostics()
+        self.assertEqual(detail['invalid_vector_samples'], 0)
+        self.assertEqual(detail['invalid_quaternion_samples'], 0)
+        self.assertEqual(detail['unavailable_orientation_count'], 2)
+        self.assertEqual(detail['unavailable_acceleration_count'], 2)
+        self.assertEqual(detail['unavailable_gyro_count'], 2)
+        ignored = data.arrays(Config())
+        np.testing.assert_allclose(ignored[1][0], [-.0980665, -.20593965, .44129925])
+        np.testing.assert_allclose(np.linalg.norm(ignored[2], axis=1), 1)
+        np.testing.assert_allclose(ignored[3], ignored[1])
+        # Selecting strict handling again must not inherit the default override.
+        self.assertTrue(np.isnan(data.arrays(Config(ignore_imu_covariance=False))[2]).all())
+
     def test_duplicate_timestamp_last_value_wins(self):
         data = stream('imu', seconds=.1)
         data.recorded[1] = data.recorded[0]
@@ -244,6 +274,7 @@ class ConfigDiscoveryTests(unittest.TestCase):
     def test_configuration_rejects_unknown_and_invalid_fields(self):
         for options in ({'sample_rate_hz': 0}, {'window_seconds': float('nan')},
                         {'stride_frames': 0}, {'stride_frames': 1.5}, {'stride_frames': True},
+                        {'ignore_imu_covariance': 'true'}, {'ignore_imu_covariance': 1},
                         {'target_segments': ['LThigh']}, {'imu_topics': ['/one']},
                         {'imu_reference_to_mocap': [[1, 0, 0], [0, 1, 0], [0, 0, -1]]}):
             with self.assertRaises(ValueError):

@@ -122,7 +122,8 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 - 가속도/위치는 선형 보간, orientation은 정규화된 quaternion의 shortest-path SLERP입니다.
   시간 밖으로 외삽하지 않고, 동일 시각의 중복 메시지는 마지막 값을 사용합니다.
 - `max_gap_seconds` 기본 0.1초. 긴 gap이나 NaN/무효 quaternion을 가로지르는 값은 무효입니다.
-  입력 quaternion의 unavailable covariance(`-1`)도 무효로 처리합니다.
+  기본적으로 IMU 가속도/orientation/gyro의 covariance `-1` 표시는 무시하고 실제 수치로
+  검사합니다. covariance 표시를 따르려면 JSON 설정에서 `ignore_imu_covariance: false`로 바꿉니다.
 - 4 IMU와 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 끊긴 유효 구간을
   이어 붙이지 않으며, 남은 프레임이 window 길이보다 적은 시작점에는 padding하지 않습니다. 임계값을 크게 바꾸면
   긴 dropout을 가짜 움직임으로 메울 수 있으므로 gap 보고서를 먼저 확인합니다.
@@ -141,9 +142,29 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 터미널에 출력합니다. 무효 프레임이 많은 필수 토픽 상위 5개에 대해 gap 초과/값 무효/범위 밖
 횟수도 표시합니다. 전체 목록은 bag별 JSON의 `selection.invalid_sources`에서 확인합니다.
 `topic_diagnostics`에는 원본 메시지의 무효 quaternion 수와 IMU covariance `-1` 횟수도 남습니다.
+`invalid_vector_samples`와 `invalid_quaternion_samples`는 covariance 적용 전 원본 수치 기준입니다.
+covariance가 `-1`로 표시된 원본 메시지 수는 `unavailable_acceleration_count`,
+`unavailable_orientation_count`, `unavailable_gyro_count`로 별도 확인합니다.
 
 시작점을 빠짐없이 검사해도 연속 50개의 유효 프레임이 없으면 1초 window는 생성되지 않습니다.
 이전 결과를 다시 검사할 때는 `--overwrite`를 사용하세요.
+
+### 수치가 있지만 IMU covariance가 -1인 bag
+
+확인한 EBIMU 메시지에는 유한한 가속도와 단위 길이에 가까운 quaternion이 있지만 두
+covariance의 첫 값은 `-1`이었습니다. 이 데이터셋에 맞춰 기본 실행에서는 해당 표시를
+무시합니다. 별도 covariance 옵션 없이 window 길이만 지정하면 됩니다.
+
+```bash
+./scripts/form_dataset.sh /data/Soccer_Mocap \
+  --window-seconds 1
+```
+
+JSON 설정의 기본값은 `ignore_imu_covariance: true`이며, 기존 `--ignore-imu-covariance`
+옵션도 계속 지원합니다. 이전 설정으로 생성한 결과를 재생성하려면 `--overwrite`를 추가합니다. 이 설정은
+선택된 4개 IMU의 covariance `-1` 표시만 무시합니다. NaN/Inf, 0 quaternion, 긴 시간 gap,
+mocap 위치의 유효성 검사는 유지합니다. 측정 정확도나 시간 동기화를 보증하는 옵션은 아닙니다.
+적용 여부는 터미널, bag별 JSON, 각 NPZ의 `metadata_json.config`에 기록됩니다.
 
 ### IMU 좌표계와 중력: 추측해서 보정하지 않음
 

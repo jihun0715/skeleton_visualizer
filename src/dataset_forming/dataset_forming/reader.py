@@ -20,8 +20,9 @@ class Stream:
     gyro: list = field(default_factory=list)
     frames: set[str] = field(default_factory=set)
     invalid_messages: int = 0
-    unavailable_orientation_count: int = 0
-    unavailable_acceleration_count: int = 0
+    unavailable_orientation_indices: list[int] = field(default_factory=list)
+    unavailable_acceleration_indices: list[int] = field(default_factory=list)
+    unavailable_gyro_indices: list[int] = field(default_factory=list)
 
     def append(self, message, recorded_ns: int):
         stamp = message.header.stamp
@@ -34,14 +35,14 @@ class Stream:
             self.quaternions.append([quat.x, quat.y, quat.z, quat.w])
             gyro = message.angular_velocity
             self.gyro.append([gyro.x, gyro.y, gyro.z])
+            # Keep raw values for diagnostics; apply the covariance policy in arrays().
+            index = len(self.recorded) - 1
             if message.orientation_covariance[0] == -1:
-                self.quaternions[-1] = [float('nan')] * 4
-                self.unavailable_orientation_count += 1
+                self.unavailable_orientation_indices.append(index)
             if message.linear_acceleration_covariance[0] == -1:
-                self.vectors[-1] = [float('nan')] * 3
-                self.unavailable_acceleration_count += 1
+                self.unavailable_acceleration_indices.append(index)
             if message.angular_velocity_covariance[0] == -1:
-                self.gyro[-1] = [float('nan')] * 3
+                self.unavailable_gyro_indices.append(index)
         else:
             value, quat = message.pose.position, message.pose.orientation
             self.vectors.append([value.x, value.y, value.z])
@@ -62,13 +63,19 @@ class Stream:
         order = order[np.r_[times[order][1:] != times[order][:-1], True]]
         if len(order) < 2:
             raise ValueError('서로 다른 timestamp가 2개 미만입니다.')
-        vectors = np.asarray(self.vectors, dtype=np.float64)[order]
-        quat = np.asarray(self.quaternions, dtype=np.float64)[order]
+        vectors = np.array(self.vectors, dtype=np.float64)
+        quat = np.array(self.quaternions, dtype=np.float64)
+        gyro = np.array(self.gyro, dtype=np.float64) if self.kind == 'imu' else None
+        if self.kind == 'imu' and not config.ignore_imu_covariance:
+            vectors[self.unavailable_acceleration_indices] = np.nan
+            quat[self.unavailable_orientation_indices] = np.nan
+            gyro[self.unavailable_gyro_indices] = np.nan
+        vectors, quat = vectors[order], quat[order]
         norm = np.linalg.norm(quat, axis=1)
         good = np.isfinite(quat).all(axis=1) & (norm > 1e-8)
         quat[good] /= norm[good, None]
         quat[~good] = np.nan
-        gyro = np.asarray(self.gyro, dtype=np.float64)[order] if self.kind == 'imu' else None
+        gyro = gyro[order] if gyro is not None else None
         return times[order], vectors, quat, gyro
 
     def diagnostics(self):
@@ -88,8 +95,9 @@ class Stream:
             'header_backward_steps': int((np.diff(header) < 0).sum()),
             'invalid_vector_samples': int((~np.isfinite(vectors).all(axis=1)).sum()),
             'invalid_quaternion_samples': int(invalid_quats.sum()),
-            'unavailable_orientation_count': self.unavailable_orientation_count,
-            'unavailable_acceleration_count': self.unavailable_acceleration_count,
+            'unavailable_orientation_count': len(self.unavailable_orientation_indices),
+            'unavailable_acceleration_count': len(self.unavailable_acceleration_indices),
+            'unavailable_gyro_count': len(self.unavailable_gyro_indices),
             'median_recorded_minus_header_seconds': (
                 float(np.median((times[good] - header[good]) / 1e9)) if good.any() else None
             ),

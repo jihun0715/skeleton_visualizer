@@ -1,6 +1,8 @@
 """Write actual CDR/sqlite3 v8/v9 bags and validate end-to-end NPZ conversion."""
 
 import importlib.util
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -18,7 +20,8 @@ EPOCH = 1_792_719_180_000_000_000
 
 
 def write_bag(path, version=9, group='/vrpn_mocap/Body1_static', seconds=5.3, missing_imu=False,
-              duplicate_empty_dynamic=True, storage=None, unavailable_orientation_until=0):
+              duplicate_empty_dynamic=True, storage=None, unavailable_orientation_until=0,
+              unavailable_all_imu=False, imu_fault=None):
     from rosbags.rosbag2 import Writer
     from rosbags.typesys import Stores, get_typestore
     store = get_typestore(Stores.ROS2_HUMBLE)
@@ -56,11 +59,23 @@ def write_bag(path, version=9, group='/vrpn_mocap/Body1_static', seconds=5.3, mi
                 t = EPOCH + round(relative * 1e9)
                 if kind == 'imu':
                     orientation_covariance = np.zeros(9)
-                    if index == 1 and relative < unavailable_orientation_until:
+                    acceleration_covariance = np.zeros(9)
+                    if unavailable_all_imu or (index == 1 and relative < unavailable_orientation_until):
                         orientation_covariance[0] = -1
+                    if unavailable_all_imu:
+                        acceleration_covariance[0] = -1
+                    acceleration = vector([index * 30, 0, 0])
+                    imu_quat = quat
+                    if index == 1:
+                        if imu_fault == 'long_gap' and .4 <= relative < .8:
+                            continue
+                        if imu_fault == 'nan_acceleration':
+                            acceleration = vector([np.nan, 0, 0])
+                        if imu_fault == 'zero_quaternion':
+                            imu_quat = types['geometry_msgs/msg/Quaternion'](0., 0., 0., 0.)
                     msg = types['sensor_msgs/msg/Imu'](
-                        header(t, f'imu_{index}'), quat, orientation_covariance,
-                        vector([0, 0, 0]), np.zeros(9), vector([index * 30, 0, 0]), np.zeros(9))
+                        header(t, f'imu_{index}'), imu_quat, orientation_covariance,
+                        vector([0, 0, 0]), np.zeros(9), acceleration, acceleration_covariance)
                 else:
                     pose = types['geometry_msgs/msg/Pose'](vector([relative * 1000, index * 100, 1000], True), quat)
                     msg = types['geometry_msgs/msg/PoseStamped'](header(t, 'world'), pose)
@@ -69,6 +84,47 @@ def write_bag(path, version=9, group='/vrpn_mocap/Body1_static', seconds=5.3, mi
 
 @unittest.skipUnless(HAVE_ROSBAGS, 'rosbags is required for actual bag integration tests')
 class IntegrationTests(unittest.TestCase):
+    def test_default_cli_recovers_finite_measurements_without_covariance_option(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'rosbag2_covariance', seconds=1.3, unavailable_all_imu=True)
+            original = run(root, output, Config(ignore_imu_covariance=False), log=lambda _: None)
+            self.assertEqual(original['failed_bags'], 0)
+            self.assertEqual(original['total_windows'], 0)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                default_config = Path(__file__).resolve().parents[1] / 'config' / 'default.json'
+                code = main([str(root), '--output', str(output), '--config', str(default_config),
+                             '--window-seconds', '1', '--overwrite'])
+            self.assertEqual(code, 0)
+            self.assertIn('covariance=-1 표시 무시 모드', log.getvalue())
+            report = json.loads((output / 'bags__report.json').read_text())
+            self.assertEqual(report['total_windows'], 16)
+            record = report['bags'][0]
+            self.assertTrue(any('covariance=-1' in warning for warning in record['warnings']))
+            for index in range(1, 5):
+                detail = record['topic_diagnostics'][f'/ebimu/imu_{index}/data']
+                self.assertEqual(detail['invalid_vector_samples'], 0)
+                self.assertEqual(detail['unavailable_acceleration_count'], 78)
+                self.assertEqual(detail['unavailable_orientation_count'], 78)
+            with np.load(output / record['files'][0], allow_pickle=False) as data:
+                self.assertTrue(np.isfinite(data['x']).all())
+                np.testing.assert_allclose(data['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+                self.assertTrue(json.loads(str(data['metadata_json']))['config']['ignore_imu_covariance'])
+
+    def test_covariance_override_still_rejects_invalid_values_and_gaps(self):
+        for fault in ('nan_acceleration', 'zero_quaternion', 'long_gap'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+                write_bag(root / 'rosbag2_bad', seconds=1.3, unavailable_all_imu=True, imu_fault=fault)
+                report = run(root, output, Config(ignore_imu_covariance=True), log=lambda _: None)
+                self.assertEqual(report['failed_bags'], 0)
+                self.assertEqual(report['total_windows'], 0)
+                selection = report['bags'][0]['selection']
+                self.assertEqual(selection['candidate_windows'], 16)
+                self.assertEqual(selection['no_windows_reason'],
+                                 'valid_runs_too_short' if fault == 'long_gap' else 'no_valid_frames')
+
     def test_v8_v9_static_selection_and_exact_npz_contract(self):
         for version in (8, 9):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
@@ -107,7 +163,7 @@ class IntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'rosbag2_later', seconds=1.3, unavailable_orientation_until=.2)
-            report = run(root, output, Config(), log=lambda _: None)
+            report = run(root, output, Config(ignore_imu_covariance=False), log=lambda _: None)
             self.assertEqual(report['failed_bags'], 0)
             self.assertEqual(report['total_windows'], 6)
             record = report['bags'][0]
@@ -125,7 +181,7 @@ class IntegrationTests(unittest.TestCase):
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'rosbag2_bad_orientation', seconds=1.3, unavailable_orientation_until=10)
             logs = []
-            report = run(root, output, Config(), log=logs.append)
+            report = run(root, output, Config(ignore_imu_covariance=False), log=logs.append)
             self.assertEqual(report['failed_bags'], 0)
             self.assertEqual(report['total_windows'], 0)
             record = report['bags'][0]

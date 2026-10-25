@@ -27,6 +27,7 @@ class Config:
     mocap_time_offset_seconds: float = 0.0
     mocap_position_unit: str = 'millimeter'
     imu_acc_scale_to_mps2: float = 1.0
+    ignore_imu_covariance: bool = True
     feature_acc_divisor: float = 30.0
     imu_topics: list[str] = field(default_factory=lambda: [
         f'/ebimu/imu_{i}/data' for i in (1, 2, 3, 4)
@@ -74,6 +75,8 @@ class Config:
             raise ValueError('mocap_group은 문자열 또는 null이어야 합니다.')
         if not isinstance(self.prefer_humble, bool):
             raise ValueError('prefer_humble은 bool이어야 합니다.')
+        if not isinstance(self.ignore_imu_covariance, bool):
+            raise ValueError('ignore_imu_covariance는 bool이어야 합니다.')
         if self.imu_reference_to_mocap is not None:
             matrix = np.asarray(self.imu_reference_to_mocap, dtype=float)
             if matrix.shape != (3, 3) or not np.isfinite(matrix).all() or not (

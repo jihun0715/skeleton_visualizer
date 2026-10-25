@@ -69,6 +69,8 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
     bag = read_bag(path, config)
     chosen, candidates = choose_group(bag, config)
     warnings = list(bag.warnings)
+    if config.ignore_imu_covariance:
+        warnings.append('IMU covariance=-1 표시를 무시했습니다. 실제 수치와 시간 gap 검사는 적용합니다.')
     if config.time_source == 'recorded':
         warnings.append('bag 기록 시각 기준 정렬입니다. 장치 지연/clock offset 자동 추정은 하지 않습니다.')
     if config.imu_reference_to_mocap is None:
@@ -152,11 +154,18 @@ def log_quality(result, log):
             f'무효 {source["invalid_frames"]}/{source["total_frames"]} frames '
             f'(gap 초과 {source["over_gap_frames"]}, 값 무효 {source["invalid_value_frames"]}, '
             f'범위 밖 {source["outside_range_frames"]})')
+        stats = result.get('topic_diagnostics', {}).get(source['topic'], {})
+        key = {'acceleration': 'unavailable_acceleration_count',
+               'orientation': 'unavailable_orientation_count'}.get(source['component'])
+        if key and stats.get(key, 0):
+            log(f'    원본 covariance=-1: {stats[key]}/{stats["messages"]} messages')
 
 
 def run(root: Path, output: Path, config: Config, overwrite=False, log=print):
     root, output = root.expanduser().resolve(), output.expanduser().resolve()
     config.validate()
+    if config.ignore_imu_covariance:
+        log('IMU covariance=-1 표시 무시 모드: 실제 수치와 시간 gap은 계속 검사합니다.')
     if not root.is_dir():
         raise ValueError(f'입력 디렉터리가 없습니다: {root}')
     if output == root or root.is_relative_to(output):

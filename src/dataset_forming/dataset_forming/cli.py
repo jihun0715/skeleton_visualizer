@@ -29,6 +29,8 @@ def main(argv=None):
     parser.add_argument('--stride-frames', type=int, help='시작점 이동 간격 (기본 1프레임: 모든 시작점 탐색)')
     parser.add_argument('--max-gap-seconds', type=float, help='보간 허용 최대 gap (기본 0.1초)')
     parser.add_argument('--time-source', choices=('recorded', 'header'), help='정렬 timestamp 기준')
+    parser.add_argument('--ignore-imu-covariance', action='store_true', default=None,
+                        help='IMU covariance=-1 표시를 무시하고 실제 수치로 검사 (기본 동작)')
     parser.add_argument('--mocap-group', help='자동 선택 대신 그룹 지정, 예: /vrpn_mocap/Body1_static')
     parser.add_argument('--overwrite', action='store_true', help='해당 bag의 기존 생성 결과를 재생성')
     args = parser.parse_args(argv)
@@ -36,6 +38,7 @@ def main(argv=None):
         config = load_config(args.config)
         for arg, field in [('rate', 'sample_rate_hz'), ('window_seconds', 'window_seconds'),
                            ('stride_frames', 'stride_frames'),
+                           ('ignore_imu_covariance', 'ignore_imu_covariance'),
                            ('max_gap_seconds', 'max_gap_seconds'), ('time_source', 'time_source'),
                            ('mocap_group', 'mocap_group')]:
             value = getattr(args, arg)

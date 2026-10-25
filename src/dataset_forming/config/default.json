@@ -8,6 +8,7 @@
   "mocap_time_offset_seconds": 0.0,
   "mocap_position_unit": "millimeter",
   "imu_acc_scale_to_mps2": 1.0,
+  "ignore_imu_covariance": true,
   "feature_acc_divisor": 30.0,
   "imu_topics": ["/ebimu/imu_1/data", "/ebimu/imu_2/data", "/ebimu/imu_3/data", "/ebimu/imu_4/data"],
   "target_segments": ["Pelvis", "Trunk", "HeadNeck", "LUpperArm", "LForearm", "LHand", "RUpperArm", "RForearm", "RHand", "LThigh", "LShank", "LFoot", "RThigh", "RShank", "RFoot"],
