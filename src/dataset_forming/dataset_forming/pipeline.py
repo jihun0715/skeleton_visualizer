@@ -44,15 +44,23 @@ def atomic_json(path: Path, value):
 
 
 def convert_one(path, root, output, prefix, config, overwrite=False):
-    manifest_path = output / f'{prefix}.json'
+    relative_directory = Path(root.name) / path.relative_to(root)
+    bag_output = output / relative_directory
+    if not bag_output.resolve().is_relative_to(output):
+        raise ValueError(f'출력 하위 디렉터리가 output 밖을 가리킵니다: {bag_output}')
+    bag_output.mkdir(parents=True, exist_ok=True)
+    manifest_path = bag_output / 'manifest.json'
     fingerprint = source_fingerprint(path)
     identity = {
         'schema_version': SCHEMA_VERSION, 'source_bag': str(path),
         'source_fingerprint': fingerprint, 'config': config.to_dict(),
     }
     previous = None
-    window_pattern = re.compile(re.escape(prefix) + r'__window\d{5,}\.npz')
-    existing_windows = {item.name for item in output.iterdir()
+    # A newly discovered earlier bag may change take numbers. Keep the manifest stable
+    # and recognize this bag directory's previous take numbers for resume/overwrite.
+    parent_prefix = prefix.rsplit('__take', 1)[0]
+    window_pattern = re.compile(re.escape(parent_prefix) + r'__take\d{3,}__window\d{5,}\.npz')
+    existing_windows = {item.relative_to(output).as_posix() for item in bag_output.iterdir()
                         if window_pattern.fullmatch(item.name)}
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text(encoding='utf-8'))
@@ -82,6 +90,8 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
     metadata = {
         **identity, 'source_relative': str(path.relative_to(root)),
         'parent_relative': '.' if path == root else str(path.parent.relative_to(root)),
+        'output_relative': relative_directory.as_posix(),
+        'manifest': manifest_path.relative_to(output).as_posix(),
         'imu_names': list(IMU_NAMES), 'segment_names': config.target_segments,
         'target_definition': 'mocap segment origins minus Pelvis origin; NOT anatomical joint centers',
         'orientation_frame': 'mocap' if config.imu_reference_to_mocap is not None else 'imu_reference',
@@ -92,11 +102,12 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
     }
     files = []
     # All windows are generated before replacing outputs. The manifest is the completion marker.
-    with tempfile.TemporaryDirectory(prefix='.forming-', dir=output) as staging:
+    with tempfile.TemporaryDirectory(prefix='.forming-', dir=bag_output) as staging:
         stage = Path(staging)
         for lo, hi in chosen.windows:
             index = lo // config.stride_frames
-            name = f'{prefix}__window{index:05d}.npz'
+            basename = f'{prefix}__window{index:05d}.npz'
+            name = (relative_directory / basename).as_posix()
             files.append(name)
             if (output / name).exists() and not overwrite:
                 raise ValueError(f'{name}: 완료 manifest 없는 출력이 존재합니다. --overwrite로 재생성하세요.')
@@ -117,14 +128,14 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
                 'segment_names': np.asarray(config.target_segments),
                 'sample_rate_hz': np.asarray(config.sample_rate_hz),
             })
-            np.savez_compressed(stage / name, **payload)
+            np.savez_compressed(stage / basename, **payload)
         # Detect modifications while reading (e.g. an actively recorded bag).
         if fingerprint != source_fingerprint(path):
             raise ValueError('처리 중 원본 bag이 변경되었습니다. 녹화 종료 후 다시 실행하세요.')
         # Invalidate the old completion marker before replacing any windows.
         manifest_path.unlink(missing_ok=True)
         for name in files:
-            os.replace(stage / name, output / name)
+            os.replace(stage / Path(name).name, output / name)
         if overwrite:
             # Also remove owned stale windows after an interrupted commit lost its manifest.
             for stale in existing_windows - set(files):

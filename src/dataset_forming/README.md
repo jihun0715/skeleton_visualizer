@@ -41,23 +41,38 @@ ros2 run dataset_forming form_dataset /path/to/Soccer_Mocap --output /path/to/so
 
 ## 출력과 파일명
 
-기본 출력: `soccer_ws/dataset/`. 최상위 폴더명부터 bag의 부모 폴더까지를 연결합니다.
+기본 출력: `soccer_ws/dataset/`. 입력 최상위 폴더부터 **bag 폴더까지의 디렉터리 구조를
+그대로 복제**하고, 각 bag 폴더 안에 NPZ와 `manifest.json`을 저장합니다.
 
 ```text
 입력: Soccer_Mocap/accel-decel/100/rosbag2_2026_10_23-10_33_00_humble/
-출력: dataset/Soccer_Mocap__accel-decel__100__take001__window00000.npz
-      dataset/Soccer_Mocap__accel-decel__100__take001.json
-      dataset/Soccer_Mocap__report.json
+출력:
+dataset/
+├── Soccer_Mocap/
+│   └── accel-decel/
+│       └── 100/
+│           └── rosbag2_2026_10_23-10_33_00_humble/
+│               ├── Soccer_Mocap__accel-decel__100__take001__window00000.npz
+│               └── manifest.json
+└── Soccer_Mocap__report.json
 ```
 
+디렉터리 이름은 원본 그대로 사용합니다. NPZ 파일명은 기존 경로 기반 이름을 유지하며,
 파일명 구분자는 `__`입니다. 구분자와 혼동되는 연속/양끝 `_` 및 공백/특수문자는
 percent encoding으로 보존하므로 서로 다른 디렉터리가 같은 파일명으로 합쳐지지 않습니다. 긴 경로는 뒤에
 경로 hash를 붙여 줄이며, 전체 원본 경로는 NPZ 및 JSON에 남습니다.
 같은 부모 아래 여러 bag이 있으면 bag 이름 정렬 순서로 `take001`, `take002`를 붙입니다.
-추후 bag 추가로 번호가 바뀐 경우 기존 provenance와 다르면 덮어쓰지 않고 오류를 냅니다.
-root 자체가 bag이면 그 부모 디렉터리 이름을 사용합니다.
+추후 bag 추가로 번호가 바뀌어도 입력/설정이 같은 기존 bag은 완료 manifest를 재사용합니다.
+`--overwrite`로 다시 만들면 해당 bag 폴더의 이전 take 번호 파일도 정리합니다.
+root 자체가 bag이면 `dataset/<bag 폴더명>/`에 저장하고, NPZ 이름에는 그 부모 이름을 사용합니다.
 `windowNNNNN`은 검사한 시작점의 번호입니다. 탈락한 구간 때문에 번호가 건너뛸 수 있습니다.
 NPZ의 `metadata_json.start_frame`에 공통 시간축 기준 시작 프레임도 기록합니다.
+보고서와 manifest의 `files`, `manifest`, `output_relative`는 모두 `dataset/` 기준 상대 경로입니다.
+학습 파일을 검색할 때는 `Path('dataset/Soccer_Mocap').rglob('*.npz')`처럼 재귀 검색합니다.
+
+새 구조는 재실행부터 적용됩니다. 이전 버전이 `dataset/` 바로 아래에 만든 평면 결과는
+자동 이동·삭제하지 않습니다. 기존 결과가 함께 있다면 학습 입력은 새 `dataset/Soccer_Mocap/`
+하위로 지정하여 같은 데이터가 중복되지 않도록 합니다.
 
 - split bag은 `metadata.yaml` 하나당 한 번 처리합니다. metadata 없는 독립 DB는 검색하지 않습니다.
 - 같은 부모에 원본과 대응하는 `_humble`이 함께 있으면 기본적으로 `_humble`만 처리합니다.

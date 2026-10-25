@@ -137,13 +137,17 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(report['total_windows'], 216)
                 record = report['bags'][0]
                 self.assertEqual(len(set(record['files'])), 216)
-                self.assertEqual(len(list(output.glob('*.npz'))), 216)
+                self.assertEqual(len(list(output.rglob('*.npz'))), 216)
                 with np.load(output / record['files'][-1], allow_pickle=False) as data:
                     metadata = json.loads(str(data['metadata_json']))
                     self.assertEqual(metadata['start_frame'], 215)
                     self.assertEqual(int(data['time_ns'][0]), EPOCH + 4_300_000_000)
                 self.assertEqual(record['selection']['group'], '/vrpn_mocap/Body1_static')
                 target = output / record['files'][0]
+                expected_directory = Path('Soccer_Mocap/accel-decel/100/rosbag2_example_humble')
+                self.assertEqual(target.parent, output / expected_directory)
+                self.assertEqual(record['output_relative'], expected_directory.as_posix())
+                self.assertTrue((output / record['manifest']).is_file())
                 self.assertEqual(target.name, 'Soccer_Mocap__accel-decel__100__take001__window00000.npz')
                 with np.load(target, allow_pickle=False) as data:
                     self.assertEqual(data['x'].shape, (50, 48))
@@ -168,7 +172,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(report['total_windows'], 6)
             record = report['bags'][0]
             self.assertEqual(record['selection']['candidate_windows'], 16)
-            self.assertEqual(len(list(output.glob('*.npz'))), 6)
+            self.assertEqual(len(list(output.rglob('*.npz'))), 6)
             for start, name in zip(range(10, 16), record['files']):
                 self.assertTrue(name.endswith(f'__window{start:05d}.npz'))
                 with np.load(output / name, allow_pickle=False) as data:
@@ -236,8 +240,8 @@ class IntegrationTests(unittest.TestCase):
             write_bag(root / 'walk' / 'rosbag2_example', seconds=10.3)
             first = run(root, output, Config(stride_frames=50), log=lambda _: None)
             files = first['bags'][0]['files']
-            manifest = output / files[0].split('__window')[0]
-            manifest.with_suffix('.json').unlink()
+            manifest = output / first['bags'][0]['manifest']
+            manifest.unlink()
             failed = run(root, output, Config(window_seconds=10, stride_frames=50), log=lambda _: None)
             self.assertEqual(failed['failed_bags'], 1)
             fixed = run(root, output, Config(window_seconds=10, stride_frames=50), overwrite=True, log=lambda _: None)
@@ -256,6 +260,64 @@ class IntegrationTests(unittest.TestCase):
             after = {str(p.relative_to(path)): (p.read_bytes(), p.stat().st_mtime_ns)
                      for p in path.rglob('*') if p.is_file()}
             self.assertEqual(before, after)
+
+    def test_mirrored_directories_and_overwrite_are_isolated_per_bag(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'Soccer_Mocap', Path(temp) / 'dataset'
+            for directory in ('accel-decel/70', 'accel-decel/100'):
+                write_bag(root / directory / 'rosbag2_same_humble', seconds=2.3)
+            config = Config(stride_frames=50)
+            report = run(root, output, config, log=lambda _: None)
+            self.assertEqual(report['failed_bags'], 0)
+            self.assertEqual(report['total_windows'], 4)
+            records = {record['parent_relative']: record for record in report['bags']}
+            for directory, record in records.items():
+                target = output / root.name / directory / 'rosbag2_same_humble'
+                self.assertEqual(len(list(target.glob('*.npz'))), 2)
+                saved_manifest = json.loads((output / record['manifest']).read_text())
+                self.assertEqual(saved_manifest['files'], record['files'])
+                self.assertTrue(all((output / name).is_file() for name in record['files']))
+            self.assertEqual(list(output.glob('*.npz')), [])
+            unchanged = {name: (output / name).stat().st_mtime_ns
+                         for name in records['accel-decel/100']['files']}
+            # Replacing one bag must not alter an identically named sibling bag.
+            from dataset_forming.pipeline import convert_one
+            selected = records['accel-decel/70']
+            prefix = Path(selected['files'][0]).name.split('__window')[0]
+            changed = convert_one(Path(selected['source_bag']), root.resolve(), output.resolve(), prefix,
+                                  Config(window_seconds=2, stride_frames=50), overwrite=True)
+            self.assertEqual(len(changed['files']), 1)
+            self.assertFalse((output / selected['files'][1]).exists())
+            self.assertEqual(unchanged, {name: (output / name).stat().st_mtime_ns for name in unchanged})
+
+    def test_adding_earlier_bag_preserves_existing_output_and_cleans_old_take_on_overwrite(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'walk' / 'rosbag2_z', seconds=2.3)
+            config = Config(stride_frames=50)
+            first = run(root, output, config, log=lambda _: None)['bags'][0]
+            mtimes = {name: (output / name).stat().st_mtime_ns for name in first['files']}
+            write_bag(root / 'walk' / 'rosbag2_a', seconds=2.3)
+            second = run(root, output, config, log=lambda _: None)
+            self.assertEqual(second['failed_bags'], 0)
+            self.assertEqual(second['bags'][1]['status'], 'existing')
+            self.assertEqual(second['bags'][1]['files'], first['files'])
+            self.assertEqual(mtimes, {name: (output / name).stat().st_mtime_ns for name in mtimes})
+            third = run(root, output, config, overwrite=True, log=lambda _: None)
+            self.assertEqual(third['total_windows'], 4)
+            self.assertTrue(all('__take002__' in name for name in third['bags'][1]['files']))
+            self.assertTrue(all(not (output / name).exists() for name in first['files']))
+            self.assertEqual(len(list(output.rglob('*.npz'))), 4)
+
+    def test_single_bag_root_keeps_its_directory_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'rosbag2_single_humble', Path(temp) / 'dataset'
+            write_bag(root, seconds=1.3)
+            report = run(root, output, Config(stride_frames=50), log=lambda _: None)
+            self.assertEqual(report['total_windows'], 1)
+            record = report['bags'][0]
+            self.assertEqual(record['output_relative'], root.name)
+            self.assertEqual((output / record['files'][0]).parent, output / root.name)
 
     def test_mcap_storage(self):
         from rosbags.rosbag2 import StoragePlugin
