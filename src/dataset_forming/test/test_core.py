@@ -120,7 +120,7 @@ class AlignmentTests(unittest.TestCase):
         for i, topic in enumerate(config.imu_topics):
             bag.imu[topic].vectors = [[30 * (i + 1), 0, 0]] * len(bag.imu[topic].recorded)
         aligned = align_group(bag, next(iter(bag.groups)), config)
-        self.assertEqual(len(aligned.windows), 2)
+        self.assertEqual(len(aligned.windows), 10)
         self.assertEqual(aligned.arrays['x'].shape[1], 48)
         self.assertEqual(aligned.arrays['y'].shape[1], 45)
         np.testing.assert_allclose(aligned.arrays['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
@@ -132,8 +132,8 @@ class AlignmentTests(unittest.TestCase):
         data = bag.imu[config.imu_topics[0]]
         data.vectors[100] = [np.nan, 0, 0]
         aligned, _ = choose_group(bag, config)
-        self.assertEqual(aligned.windows, [(250, 500)])
-        self.assertEqual(aligned.report['rejected_window_indices'], [0])
+        self.assertEqual(aligned.windows, [(i, i + 50) for i in range(0, 500, 50) if i != 100])
+        self.assertEqual(aligned.report['rejected_window_indices'], [2])
 
     def test_group_quality_precedes_dynamic_preference(self):
         groups = ['/vrpn_mocap/Body1_dynamic', '/vrpn_mocap/Body1_static']
@@ -165,7 +165,7 @@ class AlignmentTests(unittest.TestCase):
         pose = bag.poses[bag.groups[next(iter(bag.groups))]['Trunk']]
         pose.quaternions = [[0, 0, 0, 0]] * len(pose.recorded)
         aligned, _ = choose_group(bag, config)
-        self.assertEqual(len(aligned.windows), 2)
+        self.assertEqual(len(aligned.windows), 10)
         self.assertFalse(aligned.arrays['mocap_orientation_valid'][:, 1].any())
 
     def test_rotation_calibration_and_gravity(self):
@@ -178,10 +178,10 @@ class AlignmentTests(unittest.TestCase):
         np.testing.assert_allclose(aligned.arrays['acc'][0, 0], [0, 1, 0], atol=1e-6)
 
     def test_short_bag_does_not_pad_invented_frames(self):
-        bag, config = bag_fixture(seconds=4.0)
+        bag, config = bag_fixture(seconds=0.8)
         aligned, _ = choose_group(bag, config)
         self.assertEqual(aligned.windows, [])
-        self.assertEqual(aligned.report['tail_frames_dropped'], 200)
+        self.assertEqual(aligned.report['tail_frames_dropped'], 40)
 
 
 class ConfigDiscoveryTests(unittest.TestCase):

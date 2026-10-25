@@ -33,7 +33,7 @@ ros2 run dataset_forming form_dataset /path/to/Soccer_Mocap --output /path/to/so
 옵션 예:
 
 ```bash
-./scripts/form_dataset.sh /data/Soccer_Mocap --rate 50 --window-seconds 5
+./scripts/form_dataset.sh /data/Soccer_Mocap --rate 50 --window-seconds 1
 ./scripts/form_dataset.sh /data/Soccer_Mocap --config /path/to/calibrated.json
 ./scripts/form_dataset.sh /data/Soccer_Mocap --mocap-group /vrpn_mocap/Body1_static
 ./scripts/form_dataset.sh /data/Soccer_Mocap --overwrite
@@ -93,7 +93,7 @@ LThigh, LShank, LFoot, RThigh, RShank, RFoot
 `PelvisWRTLab`, `TrunkWRTLab`, 개별 marker, Knee/Ankle joint 토픽은 섞지 않습니다.
 설정의 `target_segments`로 이 목록의 부분집합을 고를 수 있지만 Pelvis는 필수입니다.
 
-선택 순서는 **필수 segment 전체 존재 → 시간 겹침/유효성 확인 → 온전한 5초 window 수 →
+선택 순서는 **필수 segment 전체 존재 → 시간 겹침/유효성 확인 → 온전한 window 수 →
 유효 frame 수 → 동률일 때 dynamic → 그룹 이름 순**입니다. 후보별 결과를 JSON에 남깁니다.
 서로 다른 Body나 static/dynamic을 섞어 누락 segment를 메우지 않습니다.
 여러 사람이 동시에 유효하면 신호만으로 IMU 착용자의 신원을 보장할 수 없으므로
@@ -105,7 +105,7 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 
 ## 동기화, 누락, 단위
 
-- 기본 50Hz, 비중첩 5초 = 250 frames. 모든 stream의 공통 시간 구간만 사용합니다.
+- 기본 50Hz, 비중첩 1초 = 50 frames. 모든 stream의 공통 시간 구간만 사용합니다.
 - 기본 시간 기준은 bag 기록 시각(`recorded`)입니다. 같은 시계의 수신 시각이라는 장점이
   있지만 IMU/mocap 장치 지연을 제거하는 hardware synchronization은 아닙니다.
   원본 `header.stamp`의 0/역행, 수신 시각과의 median 차이를 JSON에 기록합니다.
@@ -116,8 +116,8 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
   시간 밖으로 외삽하지 않고, 동일 시각의 중복 메시지는 마지막 값을 사용합니다.
 - `max_gap_seconds` 기본 0.1초. 긴 gap이나 NaN/무효 quaternion을 가로지르는 값은 무효입니다.
   입력 quaternion의 unavailable covariance(`-1`)도 무효로 처리합니다.
-- 4 IMU와 전체 target 위치가 250 frames 모두 유효한 window만 저장합니다. 누락 window를
-  연결하지 않습니다. 끝의 5초 미만 구간은 버리며 개수를 보고합니다. 임계값을 크게 바꾸면
+- 4 IMU와 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 누락 window를
+  연결하지 않습니다. 끝의 1초 미만 구간은 버리며 개수를 보고합니다. 임계값을 크게 바꾸면
   긴 dropout을 가짜 움직임으로 메울 수 있으므로 gap 보고서를 먼저 확인합니다.
 - mocap quaternion은 보존하지만 XYZ target의 필수 조건은 아닙니다. 무효 rotation은
   `mocap_orientation_valid`로 표시합니다. gyro도 입력에 쓰지 않고 별도 mask로 보존합니다.
@@ -152,7 +152,7 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 ## NPZ 계약
 
 `np.load(path, allow_pickle=False)`로 읽습니다. 모든 배열은 numeric/bool/unicode이며
-pickle object는 없습니다. `T=250`, `J=15`가 기본입니다.
+pickle object는 없습니다. `T=50`, `J=15`가 기본입니다.
 
 | key | shape / dtype | 내용 |
 |---|---|---|
@@ -180,8 +180,8 @@ import numpy as np
 import torch
 
 with np.load('dataset/example.npz', allow_pickle=False) as data:
-    x = torch.from_numpy(data['x'].copy())  # [250, 48]
-    y = torch.from_numpy(data['y'].copy())  # [250, 45]
+    x = torch.from_numpy(data['x'].copy())  # [50, 48]
+    y = torch.from_numpy(data['y'].copy())  # [50, 45]
     metadata = json.loads(str(data['metadata_json']))
 ```
 

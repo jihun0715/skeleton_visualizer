@@ -19,7 +19,7 @@ IMU_NAMES = ('LThigh', 'RThigh', 'LShank', 'RShank')
 @dataclass
 class Config:
     sample_rate_hz: float = 50.0
-    window_seconds: float = 5.0
+    window_seconds: float = 1.0
     max_gap_seconds: float = 0.1
     time_source: str = 'recorded'
     imu_time_offset_seconds: float = 0.0

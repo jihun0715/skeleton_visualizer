@@ -75,14 +75,14 @@ class IntegrationTests(unittest.TestCase):
                 write_bag(path, version)
                 report = run(root, output, Config(), log=lambda _: None)
                 self.assertEqual(report['failed_bags'], 0)
-                self.assertEqual(report['total_windows'], 1)
+                self.assertEqual(report['total_windows'], 5)
                 record = report['bags'][0]
                 self.assertEqual(record['selection']['group'], '/vrpn_mocap/Body1_static')
                 target = output / record['files'][0]
                 self.assertEqual(target.name, 'Soccer_Mocap__accel-decel__100__take001__window00000.npz')
                 with np.load(target, allow_pickle=False) as data:
-                    self.assertEqual(data['x'].shape, (250, 48))
-                    self.assertEqual(data['y'].shape, (250, 45))
+                    self.assertEqual(data['x'].shape, (50, 48))
+                    self.assertEqual(data['y'].shape, (50, 45))
                     self.assertEqual(data['x'].dtype, np.float32)
                     self.assertEqual(data['time_ns'].dtype, np.int64)
                     np.testing.assert_allclose(data['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
@@ -118,7 +118,7 @@ class IntegrationTests(unittest.TestCase):
             write_bag(root / 'b' / 'rosbag2_good', group='/Body0_dynamic', duplicate_empty_dynamic=False)
             report = run(root, output, Config(), log=lambda _: None)
             self.assertEqual(report['failed_bags'], 1)
-            self.assertEqual(report['total_windows'], 1)
+            self.assertEqual(report['total_windows'], 5)
             self.assertIn('imu_4', report['bags'][0]['error'])
             self.assertEqual(report['bags'][1]['selection']['group'], '/Body0_dynamic')
             self.assertFalse((output / '.dataset_forming.lock').exists())
@@ -129,7 +129,7 @@ class IntegrationTests(unittest.TestCase):
             for suffix in ('', '_humble'):
                 write_bag(root / 'walk' / ('rosbag2_copy' + suffix))
             report = run(root, output, Config(), log=lambda _: None)
-            self.assertEqual(report['total_windows'], 1)
+            self.assertEqual(report['total_windows'], 5)
             self.assertEqual(len(report['duplicate_bags_excluded']), 1)
 
     def test_interrupted_output_requires_overwrite_and_cleans_stale_windows(self):
@@ -166,7 +166,7 @@ class IntegrationTests(unittest.TestCase):
             write_bag(root / 'rosbag2_mcap', storage=StoragePlugin.MCAP)
             report = run(root, output, Config(), log=lambda _: None)
             self.assertEqual(report['failed_bags'], 0)
-            self.assertEqual(report['total_windows'], 1)
+            self.assertEqual(report['total_windows'], 5)
 
     def test_reject_output_inside_source_bag(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -25,7 +25,7 @@ def main(argv=None):
     parser.add_argument('--config', type=Path, help='JSON 설정 파일')
     parser.add_argument('--output', type=Path, help='출력 디렉터리 (기본: soccer_ws/dataset)')
     parser.add_argument('--rate', type=float, help='출력 sampling rate (기본 50Hz)')
-    parser.add_argument('--window-seconds', type=float, help='비중첩 window 길이 (기본 5초)')
+    parser.add_argument('--window-seconds', type=float, help='비중첩 window 길이 (기본 1초)')
     parser.add_argument('--max-gap-seconds', type=float, help='보간 허용 최대 gap (기본 0.1초)')
     parser.add_argument('--time-source', choices=('recorded', 'header'), help='정렬 timestamp 기준')
     parser.add_argument('--mocap-group', help='자동 선택 대신 그룹 지정, 예: /vrpn_mocap/Body1_static')
