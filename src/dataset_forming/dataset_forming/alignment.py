@@ -1,0 +1,167 @@
+"""Gap-aware vector interpolation and quaternion SLERP on an integer time grid."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .config import Config
+from .reader import Bag
+
+
+def interpolate(times, values, grid, max_gap_ns, quaternion=False):
+    """Never extrapolate or interpolate across invalid samples/long gaps."""
+    hi = np.searchsorted(times, grid, side='left')
+    hi = np.clip(hi, 0, len(times) - 1)
+    lo = np.maximum(hi - 1, 0)
+    exact = times[hi] == grid
+    lo[exact] = hi[exact]
+    span = times[hi] - times[lo]
+    fraction = np.divide(grid - times[lo], span, out=np.zeros(len(grid)), where=span != 0)
+    left, right = values[lo].copy(), values[hi].copy()
+    valid = (
+        (grid >= times[0]) & (grid <= times[-1]) & (span <= max_gap_ns)
+        & np.isfinite(left).all(axis=1) & np.isfinite(right).all(axis=1)
+    )
+    if quaternion:
+        # Inputs are normalized by Stream.arrays; choose the shorter arc, including q/-q.
+        dot = np.sum(left * right, axis=1)
+        right[dot < 0] *= -1
+        dot = np.clip(np.abs(dot), 0, 1)
+        theta = np.arccos(dot)
+        sine = np.sin(theta)
+        out = (1 - fraction[:, None]) * left + fraction[:, None] * right
+        curved = valid & (dot < 0.9995)
+        f, th, si = fraction[curved], theta[curved], sine[curved]
+        out[curved] = (
+            (np.sin((1 - f) * th) / si)[:, None] * left[curved]
+            + (np.sin(f * th) / si)[:, None] * right[curved]
+        )
+        length = np.linalg.norm(out, axis=1)
+        valid &= np.isfinite(length) & (length > 1e-8)
+        out[valid] /= length[valid, None]
+    else:
+        out = left + fraction[:, None] * (right - left)
+    out[~valid] = np.nan
+    return out, valid
+
+
+def quaternion_matrix(quat):
+    """xyzw active rotations (sensor to its reference frame)."""
+    x, y, z, w = np.moveaxis(quat, -1, 0)
+    return np.stack((
+        1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w),
+        2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w),
+        2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y),
+    ), axis=-1).reshape(quat.shape[:-1] + (3, 3))
+
+
+@dataclass
+class Aligned:
+    group: str
+    arrays: dict[str, np.ndarray]
+    windows: list[tuple[int, int]]
+    report: dict
+
+
+def align_group(bag: Bag, group: str, config: Config) -> Aligned:
+    mapping = bag.groups[group]
+    missing = set(config.target_segments) - set(mapping)
+    if missing:
+        raise ValueError(f'필수 segment 누락: {sorted(missing)}')
+    imu = [bag.imu[t].arrays(config) for t in config.imu_topics]
+    poses = [bag.poses[mapping[s]].arrays(config) for s in config.target_segments]
+    pose_frames = {frame for s in config.target_segments for frame in bag.poses[mapping[s]].frames}
+    if len(pose_frames) > 1:
+        raise ValueError(f'mocap segment 사이에 frame_id가 다릅니다: {sorted(pose_frames)}')
+    start = max(int(a[0][0]) for a in imu + poses)
+    end = min(int(a[0][-1]) for a in imu + poses)
+    if end <= start:
+        raise ValueError('4개 IMU와 모든 mocap segment가 겹치는 시간이 없습니다.')
+    count = int(np.floor((end - start) * config.sample_rate_hz / 1e9)) + 1
+    # Float math uses RELATIVE time to avoid loss of precision at Unix-epoch magnitudes.
+    grid = start + np.rint(np.arange(count) * (1e9 / config.sample_rate_hz)).astype(np.int64)
+    grid = grid[grid <= end]
+    gap = round(config.max_gap_seconds * 1e9)
+    sensor_acc, sensor_quat, gyro, iv, gv = [], [], [], [], []
+    for times, vector, quat, angular in imu:
+        a, av = interpolate(times, vector, grid, gap)
+        q, qv = interpolate(times, quat, grid, gap, quaternion=True)
+        g, valid_g = interpolate(times, angular, grid, gap)
+        sensor_acc.append(a * config.imu_acc_scale_to_mps2)
+        sensor_quat.append(q)
+        gyro.append(g)
+        iv.append(av & qv)
+        gv.append(valid_g)
+    acc_sensor = np.stack(sensor_acc, axis=1)
+    imu_quat = np.stack(sensor_quat, axis=1)
+    ori = quaternion_matrix(imu_quat)
+    if config.imu_reference_to_mocap is not None:
+        ori = np.asarray(config.imu_reference_to_mocap) @ ori
+    acc = np.einsum('tsij,tsj->tsi', ori, acc_sensor)
+    if config.gravity_vector is not None:
+        acc += np.asarray(config.gravity_vector)
+    pos, pose_quat, pv, qv = [], [], [], []
+    for times, vector, quat, _ in poses:
+        p, vp = interpolate(times, vector, grid, gap)
+        q, vq = interpolate(times, quat, grid, gap, quaternion=True)
+        pos.append(p * config.position_scale)
+        pose_quat.append(q)
+        pv.append(vp)
+        qv.append(vq)
+    position = np.stack(pos, axis=1)
+    imu_valid, mocap_valid = np.stack(iv, axis=1), np.stack(pv, axis=1)
+    valid = imu_valid.all(axis=1) & mocap_valid.all(axis=1)
+    root_index = config.target_segments.index('Pelvis')
+    relative = position - position[:, root_index:root_index+1]
+    x = np.concatenate((acc.reshape(len(grid), 12) / config.feature_acc_divisor,
+                        ori.reshape(len(grid), 36)), axis=1)
+    size = config.window_frames
+    candidates = [(i, i + size) for i in range(0, len(grid) - size + 1, size)]
+    windows = [(lo, hi) for lo, hi in candidates if valid[lo:hi].all()]
+    arrays = {
+        'time_ns': grid,
+        'time': (grid - grid[0]) / 1e9,
+        'acc_sensor': acc_sensor, 'imu_quat': imu_quat,
+        'acc': acc, 'ori': ori, 'gyro': np.stack(gyro, axis=1),
+        'mocap_pos': position, 'mocap_quat': np.stack(pose_quat, axis=1),
+        'root_pos': position[:, root_index], 'pose': relative,
+        'x': x, 'y': relative.reshape(len(grid), -1),
+        'imu_valid': imu_valid, 'mocap_valid': mocap_valid,
+        'gyro_valid': np.stack(gv, axis=1),
+        'mocap_orientation_valid': np.stack(qv, axis=1),
+    }
+    arrays = {k: v.astype(np.float32) if v.dtype.kind == 'f' and k != 'time' else v
+              for k, v in arrays.items()}
+    if not np.isfinite(arrays['x'][valid]).all() or not np.isfinite(arrays['y'][valid]).all():
+        raise ValueError('학습 feature/target에서 float32 범위 초과가 발생했습니다.')
+    report = {
+        'group': group, 'topics': mapping,
+        'overlap_start_ns': start, 'overlap_end_ns': end,
+        'overlap_seconds': (end - start) / 1e9,
+        'aligned_frames': len(grid), 'valid_frames': int(valid.sum()),
+        'candidate_windows': len(candidates), 'saved_windows': len(windows),
+        'rejected_window_indices': [i for i, (lo, hi) in enumerate(candidates) if not valid[lo:hi].all()],
+        'tail_frames_dropped': len(grid) % size,
+        'frame_ids': sorted(pose_frames),
+    }
+    return Aligned(group, arrays, windows, report)
+
+
+def choose_group(bag: Bag, config: Config):
+    best = None
+    candidates = []
+    # Sort first so an equal score has a deterministic, documented final tie-break.
+    for group in sorted(bag.groups):
+        try:
+            candidate = align_group(bag, group, config)
+        except ValueError as error:
+            candidates.append({'group': group, 'error': str(error)})
+            continue
+        candidates.append(candidate.report)
+        score = (len(candidate.windows), candidate.report['valid_frames'], group.endswith('_dynamic'))
+        if best is None or score > best[0]:
+            best = (score, candidate)
+    if best is None:
+        details = '; '.join(f'{c["group"]}: {c.get("error", "")} ' for c in candidates)
+        raise ValueError(f'사용할 mocap 그룹이 없습니다. {details}')
+    return best[1], candidates

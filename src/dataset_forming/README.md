@@ -1,0 +1,199 @@
+# dataset_forming
+
+ROS 2 bag 디렉터리를 재귀적으로 읽어 **IMU 4개 → mocap posture** 학습용 `.npz`를
+만듭니다. ROS 재생, ROS master/node 또는 PyTorch 없이 Python으로 직접 읽습니다.
+Humble/Jazzy metadata v8/v9, sqlite3/MCAP 입력은 `rosbags` reader를 사용합니다.
+score/action head나 모델 학습은 포함하지 않습니다.
+
+## 실행
+
+기존 bag 변환용 `~/.venvs/rosbag-convert`에 rosbags/numpy가 있으면 바로 실행합니다.
+
+```bash
+cd ~/Documents/soccer_proj/soccer_ws
+./scripts/form_dataset.sh ~/Documents/soccer_proj/Soccer_Mocap
+```
+
+새 환경이 필요할 때:
+
+```bash
+python3 -m venv ~/.venvs/rosbag-convert
+~/.venvs/rosbag-convert/bin/python -m pip install 'numpy>=1.23' 'rosbags>=0.10.11,<0.12'
+```
+
+wrapper는 활성 virtualenv가 있으면 `python3`, 없으면 기존 rosbag-convert Python을
+사용합니다. `DATASET_FORMING_PYTHON=/path/to/python`으로 명시할 수 있습니다.
+기본 설정은 `src/dataset_forming/config/default.json`이며 수정 후 재빌드는 필요 없습니다.
+ROS 환경의 Python에도 pip 의존성을 설치했다면 colcon 빌드 후 다음 entry point도 같습니다.
+
+```bash
+ros2 run dataset_forming form_dataset /path/to/Soccer_Mocap --output /path/to/soccer_ws/dataset
+```
+
+옵션 예:
+
+```bash
+./scripts/form_dataset.sh /data/Soccer_Mocap --rate 50 --window-seconds 5
+./scripts/form_dataset.sh /data/Soccer_Mocap --config /path/to/calibrated.json
+./scripts/form_dataset.sh /data/Soccer_Mocap --mocap-group /vrpn_mocap/Body1_static
+./scripts/form_dataset.sh /data/Soccer_Mocap --overwrite
+```
+
+## 출력과 파일명
+
+기본 출력: `soccer_ws/dataset/`. 최상위 폴더명부터 bag의 부모 폴더까지를 연결합니다.
+
+```text
+입력: Soccer_Mocap/accel-decel/100/rosbag2_2026_10_23-10_33_00_humble/
+출력: dataset/Soccer_Mocap__accel-decel__100__take001__window00000.npz
+      dataset/Soccer_Mocap__accel-decel__100__take001.json
+      dataset/Soccer_Mocap__report.json
+```
+
+파일명 구분자는 `__`입니다. 구분자와 혼동되는 연속/양끝 `_` 및 공백/특수문자는
+percent encoding으로 보존하므로 서로 다른 디렉터리가 같은 파일명으로 합쳐지지 않습니다. 긴 경로는 뒤에
+경로 hash를 붙여 줄이며, 전체 원본 경로는 NPZ 및 JSON에 남습니다.
+같은 부모 아래 여러 bag이 있으면 bag 이름 정렬 순서로 `take001`, `take002`를 붙입니다.
+추후 bag 추가로 번호가 바뀐 경우 기존 provenance와 다르면 덮어쓰지 않고 오류를 냅니다.
+root 자체가 bag이면 그 부모 디렉터리 이름을 사용합니다.
+
+- split bag은 `metadata.yaml` 하나당 한 번 처리합니다. metadata 없는 독립 DB는 검색하지 않습니다.
+- 같은 부모에 원본과 대응하는 `_humble`이 함께 있으면 기본적으로 `_humble`만 처리합니다.
+  `prefer_humble: false`이면 원본을 우선합니다. 제외 목록은 report에 기록합니다.
+- 하나가 실패해도 다음 bag으로 진행합니다. 실패 또는 전체 window 0개면 종료 코드는 1입니다.
+- 동일 입력/설정으로 완료된 bag은 재실행 시 건너뜁니다. 변경 시 `--overwrite`가 필요합니다.
+- bag별 JSON이 완료 marker입니다. NPZ만 남은 중단 결과는 재사용하지 않습니다.
+- 원본 bag은 읽기 전용입니다. output에 임시 staging 후 파일을 교체합니다.
+- 동시에 같은 output에 쓰지 않도록 lock을 사용합니다. 프로세스 강제 종료 후에는 다른
+  변환 프로세스가 없는지 확인한 뒤 `.dataset_forming.lock`을 수동 제거할 수 있습니다.
+
+## IMU 및 mocap 자동 선택
+
+고정 입력 순서:
+
+| index | topic | 위치 |
+|---|---|---|
+| 0 | `/ebimu/imu_1/data` | 왼허벅지 LThigh |
+| 1 | `/ebimu/imu_2/data` | 오른허벅지 RThigh |
+| 2 | `/ebimu/imu_3/data` | 왼정강이 LShank |
+| 3 | `/ebimu/imu_4/data` | 오른정강이 RShank |
+
+이 네 센서 외의 IMU는 학습 입력에 포함하지 않습니다. 원본 bag에 있는 다른 센서는 그대로입니다.
+
+`Body0`, `Body1` 등 Body 번호, `static`/`dynamic`, namespace 유무를 자동 인식합니다.
+`LThigh`/`L_Thigh`, `Head/Neck`/`Head_Neck`를 같은 이름으로 정규화합니다.
+기본 target은 순서가 고정된 15개 **segment 원점**입니다.
+
+```text
+Pelvis, Trunk, HeadNeck,
+LUpperArm, LForearm, LHand, RUpperArm, RForearm, RHand,
+LThigh, LShank, LFoot, RThigh, RShank, RFoot
+```
+
+`PelvisWRTLab`, `TrunkWRTLab`, 개별 marker, Knee/Ankle joint 토픽은 섞지 않습니다.
+설정의 `target_segments`로 이 목록의 부분집합을 고를 수 있지만 Pelvis는 필수입니다.
+
+선택 순서는 **필수 segment 전체 존재 → 시간 겹침/유효성 확인 → 온전한 5초 window 수 →
+유효 frame 수 → 동률일 때 dynamic → 그룹 이름 순**입니다. 후보별 결과를 JSON에 남깁니다.
+서로 다른 Body나 static/dynamic을 섞어 누락 segment를 메우지 않습니다.
+여러 사람이 동시에 유효하면 신호만으로 IMU 착용자의 신원을 보장할 수 없으므로
+`--mocap-group`으로 고정할 수 있습니다.
+
+`static`은 여기서는 upstream mocap 객체/모델의 이름 일부입니다. ROS `/tf_static`이나
+정지 자세라는 보장은 없습니다. 첨부된 bag은 static에 400~523개, dynamic에 0개가 있어
+static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/수집 코드를 확인해야 합니다.
+
+## 동기화, 누락, 단위
+
+- 기본 50Hz, 비중첩 5초 = 250 frames. 모든 stream의 공통 시간 구간만 사용합니다.
+- 기본 시간 기준은 bag 기록 시각(`recorded`)입니다. 같은 시계의 수신 시각이라는 장점이
+  있지만 IMU/mocap 장치 지연을 제거하는 hardware synchronization은 아닙니다.
+  원본 `header.stamp`의 0/역행, 수신 시각과의 median 차이를 JSON에 기록합니다.
+- `time_source: header`는 acquisition clock이 동기화된 것을 확인했을 때 사용합니다.
+  이 모드에서 0/역행 timestamp는 오류입니다. stream별 혼합 fallback은 하지 않습니다.
+- `imu_time_offset_seconds`, `mocap_time_offset_seconds`는 해당 시간에 **더하는** 보정값입니다.
+- 가속도/위치는 선형 보간, orientation은 정규화된 quaternion의 shortest-path SLERP입니다.
+  시간 밖으로 외삽하지 않고, 동일 시각의 중복 메시지는 마지막 값을 사용합니다.
+- `max_gap_seconds` 기본 0.1초. 긴 gap이나 NaN/무효 quaternion을 가로지르는 값은 무효입니다.
+  입력 quaternion의 unavailable covariance(`-1`)도 무효로 처리합니다.
+- 4 IMU와 전체 target 위치가 250 frames 모두 유효한 window만 저장합니다. 누락 window를
+  연결하지 않습니다. 끝의 5초 미만 구간은 버리며 개수를 보고합니다. 임계값을 크게 바꾸면
+  긴 dropout을 가짜 움직임으로 메울 수 있으므로 gap 보고서를 먼저 확인합니다.
+- mocap quaternion은 보존하지만 XYZ target의 필수 조건은 아닙니다. 무효 rotation은
+  `mocap_orientation_valid`로 표시합니다. gyro도 입력에 쓰지 않고 별도 mask로 보존합니다.
+- 한 stream의 frame_id 변경, mocap segment 사이의 frame_id 불일치는 해당 그룹을 제외합니다.
+  TF 자동 추론/적용은 하지 않습니다. 같은 frame 문자열이 실제 calibration을 증명하지는 않습니다.
+- 기본 mocap 위치 단위는 기존 visualizer 설정과 같은 mm이며 m로 변환합니다. 실제 센서 단위를
+  확인하여 `mocap_position_unit`을 바꾸세요. gyro는 ROS 표준 rad/s 값을 그대로 보존합니다.
+- 저역통과 필터/AMASS 데이터 생성/SMPL fitting은 수행하지 않습니다. sampling rate와
+  필터링은 실제 수집 주기 및 스포츠 동작의 대역폭에 맞춰 별도 검증해야 합니다.
+
+### IMU 좌표계와 중력: 추측해서 보정하지 않음
+
+`acc_sensor`는 ROS Imu의 sensor-local 가속도에 `imu_acc_scale_to_mps2`(기본 1)를 곱한 값입니다.
+`imu_quat`는 ROS `xyzw` 순서의 sensor → IMU reference 회전을 가정합니다.
+`ori = C @ R(imu_quat)`, `acc = ori @ acc_sensor + gravity_vector`를 사용합니다.
+
+- 기본 `C`는 적용하지 않습니다(`imu_reference_to_mocap: null`). 출력 frame은 `imu_reference`로
+  명시하며 mocap과 공통 frame으로 보정되었다고 간주하지 않습니다. 네 IMU의 reference도 공통이어야 합니다.
+- IMU reference → mocap의 실제 회전행렬을 알고 있을 때만 `imu_reference_to_mocap`을 설정합니다.
+  이는 공통 reference 축 보정이며 센서별 부착 orientation calibration을 자동 해결하지 않습니다.
+- `gravity_vector: null`이면 중력을 더하거나 빼지 않습니다. 정지 시 가속도가 0에 가까운
+  이미 중력 제거된 신호인지, 약 9.81인 specific force인지 먼저 확인해야 합니다.
+  특정 축 체계에서 specific force인 것이 확인되면 예를 들어 ENU 출력에서
+  `gravity_vector: [0, 0, -9.80665]`를 더해 운동 가속도로 바꿀 수 있습니다.
+- driver가 이미 reference-frame 가속도를 발행한다면 위 sensor-local 가정을 그대로 사용하면
+  안 됩니다. driver 설정/추출 로직을 확인해야 합니다.
+
+기본 결과는 원 측정 정의를 보존하는 초기 학습 데이터입니다. 정확한 자세 모델 성능을
+평가하기 전에 단위, timing offset, orientation reference와 gravity 설정을 검증하세요.
+논문의 완전한 IMUPoser 전처리/사전학습 가중치와 동일하다고 주장하지 않습니다.
+
+## NPZ 계약
+
+`np.load(path, allow_pickle=False)`로 읽습니다. 모든 배열은 numeric/bool/unicode이며
+pickle object는 없습니다. `T=250`, `J=15`가 기본입니다.
+
+| key | shape / dtype | 내용 |
+|---|---|---|
+| `x` | `[T,48]` float32 | 4개 acc/30의 12값, 이어서 4개 회전행렬의 36값 |
+| `y` | `[T,J*3]` float32 | Pelvis 원점을 뺀 segment XYZ, meter |
+| `acc`, `ori` | `[T,4,3]`, `[T,4,3,3]` float32 | feature 생성에 사용된 입력 |
+| `acc_sensor`, `imu_quat` | `[T,4,3]`, `[T,4,4]` float32 | resample된 sensor 가속도와 원 reference quaternion |
+| `gyro`, `gyro_valid` | `[T,4,3]`, `[T,4]` | 각속도 및 유효 mask |
+| `mocap_pos`, `mocap_quat` | `[T,J,3]`, `[T,J,4]` float32 | 측정 원점 위치 및 orientation |
+| `pose`, `root_pos` | `[T,J,3]`, `[T,3]` float32 | root-relative target, 원 Pelvis 위치 |
+| `imu_valid`, `mocap_valid` | `[T,4]`, `[T,J]` bool | 저장된 window에서는 모두 true |
+| `mocap_orientation_valid` | `[T,J]` bool | orientation 유효 여부 |
+| `time_ns`, `time` | `[T]` int64 / float64 | 선택 시간축의 절대 ns / bag 공통구간 시작 대비 초 |
+| `imu_names`, `segment_names` | `[4]`, `[J]` unicode | 고정 순서 |
+| `sample_rate_hz` | scalar | 출력 주파수 |
+| `metadata_json` | unicode scalar | 원본 경로, 시간 범위, 선택 그룹, 적용 설정 등 |
+
+`mocap_pos`는 해부학적 관절 중심이 아닌 segment 원점입니다. 따라서 `y`로 학습한 모델은
+해당 원점의 자세를 예측합니다. 관절 중심 GT가 필요하면 upstream anatomical model을
+사용한 별도 변환이 필요하며, 이름만 바꿔 관절 정답으로 취급하지 않습니다.
+
+```python
+import json
+import numpy as np
+import torch
+
+with np.load('dataset/example.npz', allow_pickle=False) as data:
+    x = torch.from_numpy(data['x'].copy())  # [250, 48]
+    y = torch.from_numpy(data['y'].copy())  # [250, 45]
+    metadata = json.loads(str(data['metadata_json']))
+```
+
+IMUPoser의 출력층을 `3 * J`로 바꾸면 XYZ 회귀에 사용할 수 있습니다. train/validation/test는
+**피험자 또는 trial 단위**로 먼저 나누고 각 bag에서 나온 window 전체를 같은 split에 넣으세요.
+피험자 번호는 폴더 숫자에서 임의 추정하지 않습니다. 실제 피험자 정보로 별도 split을 구성합니다.
+
+## 검증
+
+```bash
+PYTHONPATH=src/dataset_forming ~/.venvs/rosbag-convert/bin/python -m unittest discover -s src/dataset_forming/test -v
+```
+
+단위 테스트와 실제 CDR 메시지를 저장한 합성 sqlite3 v8/v9 bag 통합 테스트를 포함합니다.
+실제 측정 bag의 품질/물리적 calibration 검증은 별도로 필요합니다.

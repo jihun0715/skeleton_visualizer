@@ -1,0 +1,17 @@
+{
+  "sample_rate_hz": 50.0,
+  "window_seconds": 5.0,
+  "max_gap_seconds": 0.1,
+  "time_source": "recorded",
+  "imu_time_offset_seconds": 0.0,
+  "mocap_time_offset_seconds": 0.0,
+  "mocap_position_unit": "millimeter",
+  "imu_acc_scale_to_mps2": 1.0,
+  "feature_acc_divisor": 30.0,
+  "imu_topics": ["/ebimu/imu_1/data", "/ebimu/imu_2/data", "/ebimu/imu_3/data", "/ebimu/imu_4/data"],
+  "target_segments": ["Pelvis", "Trunk", "HeadNeck", "LUpperArm", "LForearm", "LHand", "RUpperArm", "RForearm", "RHand", "LThigh", "LShank", "LFoot", "RThigh", "RShank", "RFoot"],
+  "imu_reference_to_mocap": null,
+  "gravity_vector": null,
+  "mocap_group": null,
+  "prefer_humble": true
+}

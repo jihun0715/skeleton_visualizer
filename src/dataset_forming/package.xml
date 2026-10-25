@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>dataset_forming</name>
+  <version>0.1.0</version>
+  <description>Offline four-IMU and mocap NPZ dataset construction.</description>
+  <maintainer email="lonniean2002@gmail.com">Jihun</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <!-- rosbags is a pip dependency; see setup.py and README.md. -->
+  <export><build_type>ament_python</build_type></export>
+</package>

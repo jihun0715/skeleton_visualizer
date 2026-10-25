@@ -1,0 +1,184 @@
+"""Write actual CDR/sqlite3 v8/v9 bags and validate end-to-end NPZ conversion."""
+
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from dataset_forming.cli import main
+from dataset_forming.config import Config, SEGMENTS
+from dataset_forming.pipeline import run
+
+
+HAVE_ROSBAGS = importlib.util.find_spec('rosbags') is not None
+EPOCH = 1_792_719_180_000_000_000
+
+
+def write_bag(path, version=9, group='/vrpn_mocap/Body1_static', seconds=5.3, missing_imu=False,
+              duplicate_empty_dynamic=True, storage=None):
+    from rosbags.rosbag2 import Writer
+    from rosbags.typesys import Stores, get_typestore
+    store = get_typestore(Stores.ROS2_HUMBLE)
+    types = store.types
+    def header(t, frame):
+        return types['std_msgs/msg/Header'](
+            types['builtin_interfaces/msg/Time'](t // 1_000_000_000, t % 1_000_000_000), frame)
+    quat = types['geometry_msgs/msg/Quaternion'](0., 0., 0., 1.)
+    def vector(values, point=False):
+        return types['geometry_msgs/msg/Point' if point else 'geometry_msgs/msg/Vector3'](*map(float, values))
+    def topic_for(name):
+        if name == 'HeadNeck':
+            name = 'Head_Neck'
+        elif name[0] in 'LR':
+            name = name[0] + '_' + name[1:]
+        return f'{group}_{name}/pose'
+    options = {'storage_plugin': storage} if storage is not None else {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with Writer(path, version=version, **options) as writer:
+        topics = []
+        for i in range(1, 5):
+            if missing_imu and i == 4:
+                continue
+            topic = writer.add_connection(f'/ebimu/imu_{i}/data', 'sensor_msgs/msg/Imu', typestore=store)
+            topics.append((topic, 'imu', i, 60))
+        for i, name in enumerate(SEGMENTS):
+            topic = writer.add_connection(topic_for(name), 'geometry_msgs/msg/PoseStamped', typestore=store)
+            topics.append((topic, 'pose', i, 80))
+            if duplicate_empty_dynamic:
+                writer.add_connection(topic_for(name).replace('_static_', '_dynamic_'),
+                                      'geometry_msgs/msg/PoseStamped', typestore=store)
+        for connection, kind, index, rate in topics:
+            for frame in range(round(seconds * rate)):
+                relative = frame / rate
+                t = EPOCH + round(relative * 1e9)
+                if kind == 'imu':
+                    msg = types['sensor_msgs/msg/Imu'](
+                        header(t, f'imu_{index}'), quat, np.zeros(9),
+                        vector([0, 0, 0]), np.zeros(9), vector([index * 30, 0, 0]), np.zeros(9))
+                else:
+                    pose = types['geometry_msgs/msg/Pose'](vector([relative * 1000, index * 100, 1000], True), quat)
+                    msg = types['geometry_msgs/msg/PoseStamped'](header(t, 'world'), pose)
+                writer.write(connection, t, store.serialize_cdr(msg, connection.msgtype))
+
+
+@unittest.skipUnless(HAVE_ROSBAGS, 'rosbags is required for actual bag integration tests')
+class IntegrationTests(unittest.TestCase):
+    def test_v8_v9_static_selection_and_exact_npz_contract(self):
+        for version in (8, 9):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / 'Soccer_Mocap'
+                path = root / 'accel-decel' / '100' / 'rosbag2_example_humble'
+                output = Path(temp) / 'dataset'
+                write_bag(path, version)
+                report = run(root, output, Config(), log=lambda _: None)
+                self.assertEqual(report['failed_bags'], 0)
+                self.assertEqual(report['total_windows'], 1)
+                record = report['bags'][0]
+                self.assertEqual(record['selection']['group'], '/vrpn_mocap/Body1_static')
+                target = output / record['files'][0]
+                self.assertEqual(target.name, 'Soccer_Mocap__accel-decel__100__take001__window00000.npz')
+                with np.load(target, allow_pickle=False) as data:
+                    self.assertEqual(data['x'].shape, (250, 48))
+                    self.assertEqual(data['y'].shape, (250, 45))
+                    self.assertEqual(data['x'].dtype, np.float32)
+                    self.assertEqual(data['time_ns'].dtype, np.int64)
+                    np.testing.assert_allclose(data['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+                    np.testing.assert_allclose(data['pose'][:, 9, 1], .9, atol=1e-6)
+                    np.testing.assert_allclose(data['pose'][:, :, 0], 0, atol=1e-6)
+                    self.assertTrue(data['imu_valid'].all())
+                    self.assertTrue(np.isfinite(data['x']).all())
+                    self.assertEqual(json.loads(str(data['metadata_json']))['config']['time_source'], 'recorded')
+                    for key in data.files:
+                        self.assertNotEqual(data[key].dtype.kind, 'O')
+
+    def test_resume_configuration_conflict_and_overwrite(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'walk' / 'rosbag2_example', seconds=10.3)
+            first = run(root, output, Config(), log=lambda _: None)
+            files = first['bags'][0]['files']
+            mtimes = [(output / name).stat().st_mtime_ns for name in files]
+            second = run(root, output, Config(), log=lambda _: None)
+            self.assertEqual(second['bags'][0]['status'], 'existing')
+            self.assertEqual(mtimes, [(output / name).stat().st_mtime_ns for name in files])
+            third = run(root, output, Config(window_seconds=10), log=lambda _: None)
+            self.assertEqual(third['failed_bags'], 1)
+            fourth = run(root, output, Config(window_seconds=10), overwrite=True, log=lambda _: None)
+            self.assertEqual(fourth['failed_bags'], 0)
+            self.assertEqual(fourth['total_windows'], 1)
+            self.assertFalse((output / files[1]).exists())
+
+    def test_failed_bag_does_not_stop_batch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'a' / 'rosbag2_bad', missing_imu=True)
+            write_bag(root / 'b' / 'rosbag2_good', group='/Body0_dynamic', duplicate_empty_dynamic=False)
+            report = run(root, output, Config(), log=lambda _: None)
+            self.assertEqual(report['failed_bags'], 1)
+            self.assertEqual(report['total_windows'], 1)
+            self.assertIn('imu_4', report['bags'][0]['error'])
+            self.assertEqual(report['bags'][1]['selection']['group'], '/Body0_dynamic')
+            self.assertFalse((output / '.dataset_forming.lock').exists())
+
+    def test_original_and_humble_are_not_both_exported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            for suffix in ('', '_humble'):
+                write_bag(root / 'walk' / ('rosbag2_copy' + suffix))
+            report = run(root, output, Config(), log=lambda _: None)
+            self.assertEqual(report['total_windows'], 1)
+            self.assertEqual(len(report['duplicate_bags_excluded']), 1)
+
+    def test_interrupted_output_requires_overwrite_and_cleans_stale_windows(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'walk' / 'rosbag2_example', seconds=10.3)
+            first = run(root, output, Config(), log=lambda _: None)
+            files = first['bags'][0]['files']
+            manifest = output / files[0].split('__window')[0]
+            manifest.with_suffix('.json').unlink()
+            failed = run(root, output, Config(window_seconds=10), log=lambda _: None)
+            self.assertEqual(failed['failed_bags'], 1)
+            fixed = run(root, output, Config(window_seconds=10), overwrite=True, log=lambda _: None)
+            self.assertEqual(fixed['total_windows'], 1)
+            self.assertEqual(fixed['failed_bags'], 0)
+            self.assertFalse((output / files[1]).exists())
+
+    def test_source_files_are_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            path = root / 'rosbag2_example'
+            write_bag(path)
+            before = {str(p.relative_to(path)): (p.read_bytes(), p.stat().st_mtime_ns)
+                      for p in path.rglob('*') if p.is_file()}
+            run(root, output, Config(), log=lambda _: None)
+            after = {str(p.relative_to(path)): (p.read_bytes(), p.stat().st_mtime_ns)
+                     for p in path.rglob('*') if p.is_file()}
+            self.assertEqual(before, after)
+
+    def test_mcap_storage(self):
+        from rosbags.rosbag2 import StoragePlugin
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'rosbag2_mcap', storage=StoragePlugin.MCAP)
+            report = run(root, output, Config(), log=lambda _: None)
+            self.assertEqual(report['failed_bags'], 0)
+            self.assertEqual(report['total_windows'], 1)
+
+    def test_reject_output_inside_source_bag(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'bags'
+            bag = root / 'rosbag2_sample'
+            write_bag(bag)
+            with self.assertRaisesRegex(ValueError, 'bag 내부'):
+                run(root, bag / 'dataset', Config(), log=lambda _: None)
+
+    def test_cli_bad_root_is_nonzero(self):
+        self.assertEqual(main(['/nonexistent/dataset-forming-test-root', '--output', '/tmp/unused-dataset-output']), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

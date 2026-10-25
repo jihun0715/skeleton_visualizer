@@ -5,6 +5,7 @@ log/
 
 # Generated runtime diagnostics
 /logs/
+/dataset/
 
 # Python
 __pycache__/
