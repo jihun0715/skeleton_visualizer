@@ -33,7 +33,7 @@ ros2 run dataset_forming form_dataset /path/to/Soccer_Mocap --output /path/to/so
 옵션 예:
 
 ```bash
-./scripts/form_dataset.sh /data/Soccer_Mocap --rate 50 --window-seconds 1
+./scripts/form_dataset.sh /data/Soccer_Mocap --rate 50 --window-seconds 1 --stride-frames 1
 ./scripts/form_dataset.sh /data/Soccer_Mocap --config /path/to/calibrated.json
 ./scripts/form_dataset.sh /data/Soccer_Mocap --mocap-group /vrpn_mocap/Body1_static
 ./scripts/form_dataset.sh /data/Soccer_Mocap --overwrite
@@ -56,6 +56,8 @@ percent encoding으로 보존하므로 서로 다른 디렉터리가 같은 파�
 같은 부모 아래 여러 bag이 있으면 bag 이름 정렬 순서로 `take001`, `take002`를 붙입니다.
 추후 bag 추가로 번호가 바뀐 경우 기존 provenance와 다르면 덮어쓰지 않고 오류를 냅니다.
 root 자체가 bag이면 그 부모 디렉터리 이름을 사용합니다.
+`windowNNNNN`은 검사한 시작점의 번호입니다. 탈락한 구간 때문에 번호가 건너뛸 수 있습니다.
+NPZ의 `metadata_json.start_frame`에 공통 시간축 기준 시작 프레임도 기록합니다.
 
 - split bag은 `metadata.yaml` 하나당 한 번 처리합니다. metadata 없는 독립 DB는 검색하지 않습니다.
 - 같은 부모에 원본과 대응하는 `_humble`이 함께 있으면 기본적으로 `_humble`만 처리합니다.
@@ -105,7 +107,12 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 
 ## 동기화, 누락, 단위
 
-- 기본 50Hz, 비중첩 1초 = 50 frames. 모든 stream의 공통 시간 구간만 사용합니다.
+- 기본 50Hz, 1초 = 50 frames. 모든 stream의 공통 시간 구간만 사용합니다.
+- 기본 `stride_frames: 1`로 시작점을 한 프레임(50Hz에서 0.02초)씩 옮겨 **모든 후보를
+  끝까지 검사**합니다. 첫 window가 탈락해도 계속 탐색합니다. 유효한 슬라이딩 window는
+  모두 저장하므로 서로 겹치며, 비중첩 방식보다 파일 수와 저장 용량이 증가합니다.
+  50Hz·1초 설정에서 이전의 비중첩 동작은 `--stride-frames 50`으로 지정할 수 있습니다.
+  다만 큰 stride는 경계에 걸친 유효 구간을 놓칠 수 있습니다.
 - 기본 시간 기준은 bag 기록 시각(`recorded`)입니다. 같은 시계의 수신 시각이라는 장점이
   있지만 IMU/mocap 장치 지연을 제거하는 hardware synchronization은 아닙니다.
   원본 `header.stamp`의 0/역행, 수신 시각과의 median 차이를 JSON에 기록합니다.
@@ -116,8 +123,8 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
   시간 밖으로 외삽하지 않고, 동일 시각의 중복 메시지는 마지막 값을 사용합니다.
 - `max_gap_seconds` 기본 0.1초. 긴 gap이나 NaN/무효 quaternion을 가로지르는 값은 무효입니다.
   입력 quaternion의 unavailable covariance(`-1`)도 무효로 처리합니다.
-- 4 IMU와 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 누락 window를
-  연결하지 않습니다. 끝의 1초 미만 구간은 버리며 개수를 보고합니다. 임계값을 크게 바꾸면
+- 4 IMU와 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 끊긴 유효 구간을
+  이어 붙이지 않으며, 남은 프레임이 window 길이보다 적은 시작점에는 padding하지 않습니다. 임계값을 크게 바꾸면
   긴 dropout을 가짜 움직임으로 메울 수 있으므로 gap 보고서를 먼저 확인합니다.
 - mocap quaternion은 보존하지만 XYZ target의 필수 조건은 아닙니다. 무효 rotation은
   `mocap_orientation_valid`로 표시합니다. gyro도 입력에 쓰지 않고 별도 mask로 보존합니다.
@@ -127,6 +134,16 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
   확인하여 `mocap_position_unit`을 바꾸세요. gyro는 ROS 표준 rad/s 값을 그대로 보존합니다.
 - 저역통과 필터/AMASS 데이터 생성/SMPL fitting은 수행하지 않습니다. sampling rate와
   필터링은 실제 수집 주기 및 스포츠 동작의 대역폭에 맞춰 별도 검증해야 합니다.
+
+### 0 windows 진단
+
+0개일 때는 공통 시간 길이, 유효 프레임 수, 가장 긴 연속 유효 구간, 검사 시작점 수를
+터미널에 출력합니다. 무효 프레임이 많은 필수 토픽 상위 5개에 대해 gap 초과/값 무효/범위 밖
+횟수도 표시합니다. 전체 목록은 bag별 JSON의 `selection.invalid_sources`에서 확인합니다.
+`topic_diagnostics`에는 원본 메시지의 무효 quaternion 수와 IMU covariance `-1` 횟수도 남습니다.
+
+시작점을 빠짐없이 검사해도 연속 50개의 유효 프레임이 없으면 1초 window는 생성되지 않습니다.
+이전 결과를 다시 검사할 때는 `--overwrite`를 사용하세요.
 
 ### IMU 좌표계와 중력: 추측해서 보정하지 않음
 
@@ -195,5 +212,7 @@ IMUPoser의 출력층을 `3 * J`로 바꾸면 XYZ 회귀에 사용할 수 있습
 PYTHONPATH=src/dataset_forming ~/.venvs/rosbag-convert/bin/python -m unittest discover -s src/dataset_forming/test -v
 ```
 
-단위 테스트와 실제 CDR 메시지를 저장한 합성 sqlite3 v8/v9 bag 통합 테스트를 포함합니다.
+단위 테스트와 실제 CDR 메시지를 저장한 합성 sqlite3 v8/v9·MCAP bag 통합 테스트를 포함합니다.
+첫 window가 무효여도 뒤의 유효 구간을 저장하는지, 끝의 마지막 시작점까지 검사하는지,
+0개일 때 원인 토픽이 출력되는지도 검증합니다.
 실제 측정 bag의 품질/물리적 calibration 검증은 별도로 필요합니다.

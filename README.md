@@ -21,7 +21,8 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 
 학습 데이터셋을 만들려면 `./scripts/form_dataset.sh /path/to/Soccer_Mocap`을 실행합니다.
 기본 출력은 `dataset/`의 50Hz·1초 NPZ이며, IMU 1/2/3/4와 자동 선택한 mocap 그룹을
-사용합니다. Python 환경에 `numpy`, `rosbags`가 필요하며 ROS 재생이나 colcon 빌드는
+사용합니다. 시작점을 한 프레임씩 옮겨 끝까지 검사하고 유효한 window를 모두 저장합니다.
+Python 환경에 `numpy`, `rosbags`가 필요하며 ROS 재생이나 colcon 빌드는
 필요 없습니다. 설치·calibration 설정·배열 계약은 위 dataset_forming 문서를 참고하세요.
 
 데이터 흐름은 다음과 같습니다.

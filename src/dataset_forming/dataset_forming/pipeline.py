@@ -93,7 +93,7 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
     with tempfile.TemporaryDirectory(prefix='.forming-', dir=output) as staging:
         stage = Path(staging)
         for lo, hi in chosen.windows:
-            index = lo // config.window_frames
+            index = lo // config.stride_frames
             name = f'{prefix}__window{index:05d}.npz'
             files.append(name)
             if (output / name).exists() and not overwrite:
@@ -103,6 +103,7 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
                 'source_bag': str(path), 'source_relative': metadata['source_relative'],
                 'source_fingerprint': fingerprint, 'group': chosen.group,
                 'window_index': index, 'start_ns': int(chosen.arrays['time_ns'][lo]),
+                'start_frame': lo,
                 'end_exclusive_ns': int(chosen.arrays['time_ns'][lo]) + round(config.window_seconds * 1e9),
                 'config': config.to_dict(), 'target_definition': metadata['target_definition'],
                 'orientation_frame': metadata['orientation_frame'],
@@ -131,6 +132,28 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
     return result
 
 
+def log_quality(result, log):
+    selection = result['selection']
+    if result['files']:
+        return
+    reasons = {
+        'insufficient_overlap': '센서들의 공통 시간 구간이 window보다 짧음',
+        'no_valid_frames': '모든 필수 센서가 동시에 유효한 프레임이 없음',
+        'valid_runs_too_short': '유효 프레임은 있지만 연속 구간이 window보다 짧음',
+        'stride_missed_valid_runs': 'stride가 유효 구간의 시작점을 건너뜀 (--stride-frames 1 권장)',
+    }
+    log(f'  0개 이유: {reasons.get(selection.get("no_windows_reason"), "기존 보고서에 상세 원인 없음; --overwrite 필요")}')
+    log(f'  공통구간 {selection["overlap_seconds"]:.3f}s, '
+        f'유효 {selection["valid_frames"]}/{selection["aligned_frames"]} frames, '
+        f'최장 연속 {selection.get("longest_valid_run_seconds", 0):.3f}s, '
+        f'검사 시작점 {selection["candidate_windows"]}개')
+    for source in selection.get('invalid_sources', [])[:5]:
+        log(f'  {source["topic"]} [{source["component"]}]: '
+            f'무효 {source["invalid_frames"]}/{source["total_frames"]} frames '
+            f'(gap 초과 {source["over_gap_frames"]}, 값 무효 {source["invalid_value_frames"]}, '
+            f'범위 밖 {source["outside_range_frames"]})')
+
+
 def run(root: Path, output: Path, config: Config, overwrite=False, log=print):
     root, output = root.expanduser().resolve(), output.expanduser().resolve()
     config.validate()
@@ -157,6 +180,7 @@ def run(root: Path, output: Path, config: Config, overwrite=False, log=print):
             try:
                 result = convert_one(path, root, output, prefix, config, overwrite)
                 log(f'  {result["status"]}: {len(result["files"])} windows, {result["selection"]["group"]}')
+                log_quality(result, log)
             except Exception as error:
                 result = {'source_bag': str(path), 'status': 'failed', 'error': str(error)}
                 log(f'  실패: {error}')

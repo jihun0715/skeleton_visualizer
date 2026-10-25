@@ -1,6 +1,7 @@
 {
   "sample_rate_hz": 50.0,
   "window_seconds": 1.0,
+  "stride_frames": 1,
   "max_gap_seconds": 0.1,
   "time_source": "recorded",
   "imu_time_offset_seconds": 0.0,

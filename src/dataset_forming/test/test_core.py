@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from dataset_forming.alignment import align_group, choose_group, interpolate, quaternion_matrix
+from dataset_forming.alignment import align_group, choose_group, find_windows, interpolate, quaternion_matrix
 from dataset_forming.config import Config, SEGMENTS, load_config
 from dataset_forming.discovery import discover, encoded_component
 from dataset_forming.reader import Bag, Stream
@@ -74,6 +74,16 @@ class InterpolationTests(unittest.TestCase):
         _, valid = interpolate(np.array([0, 100, 200]), vals, np.array([0, 50, 100, 150, 200]), 300)
         np.testing.assert_array_equal(valid, [True, False, False, False, True])
 
+    def test_diagnostics_distinguish_gaps_and_invalid_values(self):
+        values = np.array([[1., 0, 0], [2, 0, 0], [np.nan, 0, 0]])
+        _, valid, detail = interpolate(np.array([0, 1000, 1100]), values,
+                                       np.array([0, 500, 1000, 1050, 1100]), 100,
+                                       diagnostics=True)
+        np.testing.assert_array_equal(valid, [True, False, True, False, False])
+        self.assertEqual(detail['invalid_frames'], 3)
+        self.assertEqual(detail['over_gap_frames'], 1)
+        self.assertEqual(detail['invalid_value_frames'], 2)
+
     def test_slerp_half_turn_and_antipodal_identity(self):
         q = np.array([[0., 0, 0, 1], [0, 0, 1, 0]])
         out, valid = interpolate(np.array([0, 100]), q, np.array([50]), 100, True)
@@ -120,7 +130,7 @@ class AlignmentTests(unittest.TestCase):
         for i, topic in enumerate(config.imu_topics):
             bag.imu[topic].vectors = [[30 * (i + 1), 0, 0]] * len(bag.imu[topic].recorded)
         aligned = align_group(bag, next(iter(bag.groups)), config)
-        self.assertEqual(len(aligned.windows), 10)
+        self.assertEqual(len(aligned.windows), 456)
         self.assertEqual(aligned.arrays['x'].shape[1], 48)
         self.assertEqual(aligned.arrays['y'].shape[1], 45)
         np.testing.assert_allclose(aligned.arrays['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
@@ -132,8 +142,32 @@ class AlignmentTests(unittest.TestCase):
         data = bag.imu[config.imu_topics[0]]
         data.vectors[100] = [np.nan, 0, 0]
         aligned, _ = choose_group(bag, config)
-        self.assertEqual(aligned.windows, [(i, i + 50) for i in range(0, 500, 50) if i != 100])
-        self.assertEqual(aligned.report['rejected_window_indices'], [2])
+        self.assertEqual(aligned.windows, [(i, i + 50) for i in range(456) if not i <= 100 < i + 50])
+        self.assertEqual(aligned.report['rejected_window_indices'], list(range(51, 101)))
+
+    def test_failed_first_window_does_not_hide_later_off_grid_windows(self):
+        bag, config = bag_fixture(seconds=1.3)
+        bag.imu[config.imu_topics[0]].vectors[:10] = [[np.nan, 0, 0]] * 10
+        aligned, _ = choose_group(bag, config)
+        self.assertEqual(aligned.windows, [(i, i + 50) for i in range(10, 16)])
+        self.assertEqual(aligned.report['candidate_windows'], 16)
+        self.assertEqual(aligned.report['longest_valid_run_frames'], 55)
+        config.stride_frames = 50
+        aligned, _ = choose_group(bag, config)
+        self.assertEqual(aligned.windows, [])
+        self.assertEqual(aligned.report['no_windows_reason'], 'stride_missed_valid_runs')
+
+    def test_all_invalid_orientation_identifies_the_blocking_stream(self):
+        bag, config = bag_fixture(seconds=1.3)
+        topic = config.imu_topics[0]
+        bag.imu[topic].quaternions = [[0, 0, 0, 0]] * 65
+        aligned, _ = choose_group(bag, config)
+        self.assertEqual(aligned.windows, [])
+        self.assertEqual(aligned.report['no_windows_reason'], 'no_valid_frames')
+        self.assertEqual(aligned.report['longest_valid_run_frames'], 0)
+        bad = aligned.report['invalid_sources'][0]
+        self.assertEqual((bad['topic'], bad['component']), (topic, 'orientation'))
+        self.assertEqual(bad['invalid_value_frames'], 65)
 
     def test_group_quality_precedes_dynamic_preference(self):
         groups = ['/vrpn_mocap/Body1_dynamic', '/vrpn_mocap/Body1_static']
@@ -165,7 +199,7 @@ class AlignmentTests(unittest.TestCase):
         pose = bag.poses[bag.groups[next(iter(bag.groups))]['Trunk']]
         pose.quaternions = [[0, 0, 0, 0]] * len(pose.recorded)
         aligned, _ = choose_group(bag, config)
-        self.assertEqual(len(aligned.windows), 10)
+        self.assertEqual(len(aligned.windows), 456)
         self.assertFalse(aligned.arrays['mocap_orientation_valid'][:, 1].any())
 
     def test_rotation_calibration_and_gravity(self):
@@ -182,11 +216,34 @@ class AlignmentTests(unittest.TestCase):
         aligned, _ = choose_group(bag, config)
         self.assertEqual(aligned.windows, [])
         self.assertEqual(aligned.report['tail_frames_dropped'], 40)
+        self.assertEqual(aligned.report['no_windows_reason'], 'insufficient_overlap')
+
+
+class WindowTests(unittest.TestCase):
+    def test_sliding_search_matches_brute_force_at_every_start(self):
+        rng = np.random.default_rng(0)
+        for length in (0, 1, 49, 50, 51, 165):
+            for size in (2, 10, 50):
+                for stride in (1, 3, 50):
+                    for valid in (np.ones(length, dtype=bool), rng.random(length) > .1):
+                        expected = [(i, i + size) for i in range(0, length - size + 1, stride)
+                                    if valid[i:i + size].all()]
+                        windows, _ = find_windows(valid, size, stride)
+                        self.assertEqual(windows, expected)
+
+    def test_fragmented_valid_frames_cannot_be_joined(self):
+        valid = np.ones(120, dtype=bool)
+        valid[::40] = False
+        windows, report = find_windows(valid, 50, 1)
+        self.assertEqual(windows, [])
+        self.assertEqual(report['no_windows_reason'], 'valid_runs_too_short')
+        self.assertEqual(report['longest_valid_run_frames'], 39)
 
 
 class ConfigDiscoveryTests(unittest.TestCase):
     def test_configuration_rejects_unknown_and_invalid_fields(self):
         for options in ({'sample_rate_hz': 0}, {'window_seconds': float('nan')},
+                        {'stride_frames': 0}, {'stride_frames': 1.5}, {'stride_frames': True},
                         {'target_segments': ['LThigh']}, {'imu_topics': ['/one']},
                         {'imu_reference_to_mocap': [[1, 0, 0], [0, 1, 0], [0, 0, -1]]}):
             with self.assertRaises(ValueError):

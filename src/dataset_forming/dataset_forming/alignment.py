@@ -8,7 +8,7 @@ from .config import Config
 from .reader import Bag
 
 
-def interpolate(times, values, grid, max_gap_ns, quaternion=False):
+def interpolate(times, values, grid, max_gap_ns, quaternion=False, diagnostics=False):
     """Never extrapolate or interpolate across invalid samples/long gaps."""
     hi = np.searchsorted(times, grid, side='left')
     hi = np.clip(hi, 0, len(times) - 1)
@@ -18,10 +18,10 @@ def interpolate(times, values, grid, max_gap_ns, quaternion=False):
     span = times[hi] - times[lo]
     fraction = np.divide(grid - times[lo], span, out=np.zeros(len(grid)), where=span != 0)
     left, right = values[lo].copy(), values[hi].copy()
-    valid = (
-        (grid >= times[0]) & (grid <= times[-1]) & (span <= max_gap_ns)
-        & np.isfinite(left).all(axis=1) & np.isfinite(right).all(axis=1)
-    )
+    outside = (grid < times[0]) | (grid > times[-1])
+    long_gap = span > max_gap_ns
+    invalid_values = ~np.isfinite(left).all(axis=1) | ~np.isfinite(right).all(axis=1)
+    valid = ~outside & ~long_gap & ~invalid_values
     if quaternion:
         # Inputs are normalized by Stream.arrays; choose the shorter arc, including q/-q.
         dot = np.sum(left * right, axis=1)
@@ -42,6 +42,14 @@ def interpolate(times, values, grid, max_gap_ns, quaternion=False):
     else:
         out = left + fraction[:, None] * (right - left)
     out[~valid] = np.nan
+    if diagnostics:
+        return out, valid, {
+            'invalid_frames': int((~valid).sum()),
+            'total_frames': len(grid),
+            'outside_range_frames': int(outside.sum()),
+            'over_gap_frames': int(long_gap.sum()),
+            'invalid_value_frames': int(invalid_values.sum()),
+        }
     return out, valid
 
 
@@ -63,6 +71,35 @@ class Aligned:
     report: dict
 
 
+def find_windows(valid, window_frames, stride_frames):
+    """Evaluate every candidate start, including starts after a rejected window, in O(T)."""
+    starts = np.arange(0, max(0, len(valid) - window_frames + 1), stride_frames)
+    bad_prefix = np.r_[0, np.cumsum(~valid, dtype=np.int64)]
+    accepted = (bad_prefix[starts + window_frames] - bad_prefix[starts]) == 0
+    windows = [(int(i), int(i + window_frames)) for i in starts[accepted]]
+    edges = np.flatnonzero(np.diff(np.r_[False, valid, False].astype(np.int8)))
+    run_lengths = edges[1::2] - edges[::2]
+    longest = int(run_lengths.max()) if len(run_lengths) else 0
+    reason = None
+    if not windows:
+        if len(valid) < window_frames:
+            reason = 'insufficient_overlap'
+        elif not valid.any():
+            reason = 'no_valid_frames'
+        elif longest < window_frames:
+            reason = 'valid_runs_too_short'
+        else:
+            reason = 'stride_missed_valid_runs'
+    return windows, {
+        'candidate_windows': len(starts), 'saved_windows': len(windows),
+        'window_frames': window_frames, 'stride_frames': stride_frames,
+        'rejected_window_indices': np.flatnonzero(~accepted).tolist(),
+        'longest_valid_run_frames': longest,
+        'no_windows_reason': reason,
+        'tail_frames_dropped': int(len(valid) - (starts[-1] + window_frames)) if len(starts) else len(valid),
+    }
+
+
 def align_group(bag: Bag, group: str, config: Config) -> Aligned:
     mapping = bag.groups[group]
     missing = set(config.target_segments) - set(mapping)
@@ -82,10 +119,15 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
     grid = start + np.rint(np.arange(count) * (1e9 / config.sample_rate_hz)).astype(np.int64)
     grid = grid[grid <= end]
     gap = round(config.max_gap_seconds * 1e9)
+    input_quality = []
     sensor_acc, sensor_quat, gyro, iv, gv = [], [], [], [], []
-    for times, vector, quat, angular in imu:
-        a, av = interpolate(times, vector, grid, gap)
-        q, qv = interpolate(times, quat, grid, gap, quaternion=True)
+    for topic, (times, vector, quat, angular) in zip(config.imu_topics, imu):
+        a, av, ad = interpolate(times, vector, grid, gap, diagnostics=True)
+        q, qv, qd = interpolate(times, quat, grid, gap, quaternion=True, diagnostics=True)
+        input_quality.extend([
+            {'topic': topic, 'component': 'acceleration', **ad},
+            {'topic': topic, 'component': 'orientation', **qd},
+        ])
         g, valid_g = interpolate(times, angular, grid, gap)
         sensor_acc.append(a * config.imu_acc_scale_to_mps2)
         sensor_quat.append(q)
@@ -101,8 +143,9 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
     if config.gravity_vector is not None:
         acc += np.asarray(config.gravity_vector)
     pos, pose_quat, pv, qv = [], [], [], []
-    for times, vector, quat, _ in poses:
-        p, vp = interpolate(times, vector, grid, gap)
+    for segment, (times, vector, quat, _) in zip(config.target_segments, poses):
+        p, vp, pd = interpolate(times, vector, grid, gap, diagnostics=True)
+        input_quality.append({'topic': mapping[segment], 'component': 'position', **pd})
         q, vq = interpolate(times, quat, grid, gap, quaternion=True)
         pos.append(p * config.position_scale)
         pose_quat.append(q)
@@ -116,8 +159,7 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
     x = np.concatenate((acc.reshape(len(grid), 12) / config.feature_acc_divisor,
                         ori.reshape(len(grid), 36)), axis=1)
     size = config.window_frames
-    candidates = [(i, i + size) for i in range(0, len(grid) - size + 1, size)]
-    windows = [(lo, hi) for lo, hi in candidates if valid[lo:hi].all()]
+    windows, window_report = find_windows(valid, size, config.stride_frames)
     arrays = {
         'time_ns': grid,
         'time': (grid - grid[0]) / 1e9,
@@ -139,9 +181,10 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
         'overlap_start_ns': start, 'overlap_end_ns': end,
         'overlap_seconds': (end - start) / 1e9,
         'aligned_frames': len(grid), 'valid_frames': int(valid.sum()),
-        'candidate_windows': len(candidates), 'saved_windows': len(windows),
-        'rejected_window_indices': [i for i, (lo, hi) in enumerate(candidates) if not valid[lo:hi].all()],
-        'tail_frames_dropped': len(grid) % size,
+        **window_report,
+        'longest_valid_run_seconds': window_report['longest_valid_run_frames'] / config.sample_rate_hz,
+        'invalid_sources': sorted((s for s in input_quality if s['invalid_frames']),
+                                  key=lambda s: (-s['invalid_frames'], s['topic'], s['component'])),
         'frame_ids': sorted(pose_frames),
     }
     return Aligned(group, arrays, windows, report)

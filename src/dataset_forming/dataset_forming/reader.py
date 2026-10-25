@@ -20,6 +20,8 @@ class Stream:
     gyro: list = field(default_factory=list)
     frames: set[str] = field(default_factory=set)
     invalid_messages: int = 0
+    unavailable_orientation_count: int = 0
+    unavailable_acceleration_count: int = 0
 
     def append(self, message, recorded_ns: int):
         stamp = message.header.stamp
@@ -34,8 +36,10 @@ class Stream:
             self.gyro.append([gyro.x, gyro.y, gyro.z])
             if message.orientation_covariance[0] == -1:
                 self.quaternions[-1] = [float('nan')] * 4
+                self.unavailable_orientation_count += 1
             if message.linear_acceleration_covariance[0] == -1:
                 self.vectors[-1] = [float('nan')] * 3
+                self.unavailable_acceleration_count += 1
             if message.angular_velocity_covariance[0] == -1:
                 self.gyro[-1] = [float('nan')] * 3
         else:
@@ -72,6 +76,9 @@ class Stream:
         header = np.asarray(self.header, dtype=np.int64)
         dt = np.diff(times) / 1e9
         good = header > 0
+        vectors = np.asarray(self.vectors, dtype=float).reshape(-1, 3)
+        quats = np.asarray(self.quaternions, dtype=float).reshape(-1, 4)
+        invalid_quats = ~np.isfinite(quats).all(axis=1) | (np.linalg.norm(quats, axis=1) <= 1e-8)
         return {
             'messages': len(times), 'invalid_messages': self.invalid_messages,
             'frame_ids': sorted(self.frames),
@@ -79,6 +86,10 @@ class Stream:
             'max_recorded_gap_seconds': float(dt.max()) if len(dt) else None,
             'zero_header_stamps': int((~good).sum()),
             'header_backward_steps': int((np.diff(header) < 0).sum()),
+            'invalid_vector_samples': int((~np.isfinite(vectors).all(axis=1)).sum()),
+            'invalid_quaternion_samples': int(invalid_quats.sum()),
+            'unavailable_orientation_count': self.unavailable_orientation_count,
+            'unavailable_acceleration_count': self.unavailable_acceleration_count,
             'median_recorded_minus_header_seconds': (
                 float(np.median((times[good] - header[good]) / 1e9)) if good.any() else None
             ),

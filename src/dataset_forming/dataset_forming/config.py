@@ -20,6 +20,7 @@ IMU_NAMES = ('LThigh', 'RThigh', 'LShank', 'RShank')
 class Config:
     sample_rate_hz: float = 50.0
     window_seconds: float = 1.0
+    stride_frames: int = 1
     max_gap_seconds: float = 0.1
     time_source: str = 'recorded'
     imu_time_offset_seconds: float = 0.0
@@ -55,6 +56,8 @@ class Config:
             raise ValueError('sample_rate_hz * window_seconds는 2 이상의 정수여야 합니다.')
         if self.sample_rate_hz > 10000:
             raise ValueError('sample_rate_hz는 10000 이하이어야 합니다.')
+        if isinstance(self.stride_frames, bool) or not isinstance(self.stride_frames, int) or self.stride_frames < 1:
+            raise ValueError('stride_frames는 1 이상의 정수여야 합니다.')
         if self.time_source not in ('recorded', 'header'):
             raise ValueError('time_source: recorded 또는 header')
         if self.mocap_position_unit not in ('meter', 'millimeter', 'centimeter'):

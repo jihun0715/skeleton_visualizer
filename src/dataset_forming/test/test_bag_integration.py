@@ -18,7 +18,7 @@ EPOCH = 1_792_719_180_000_000_000
 
 
 def write_bag(path, version=9, group='/vrpn_mocap/Body1_static', seconds=5.3, missing_imu=False,
-              duplicate_empty_dynamic=True, storage=None):
+              duplicate_empty_dynamic=True, storage=None, unavailable_orientation_until=0):
     from rosbags.rosbag2 import Writer
     from rosbags.typesys import Stores, get_typestore
     store = get_typestore(Stores.ROS2_HUMBLE)
@@ -55,8 +55,11 @@ def write_bag(path, version=9, group='/vrpn_mocap/Body1_static', seconds=5.3, mi
                 relative = frame / rate
                 t = EPOCH + round(relative * 1e9)
                 if kind == 'imu':
+                    orientation_covariance = np.zeros(9)
+                    if index == 1 and relative < unavailable_orientation_until:
+                        orientation_covariance[0] = -1
                     msg = types['sensor_msgs/msg/Imu'](
-                        header(t, f'imu_{index}'), quat, np.zeros(9),
+                        header(t, f'imu_{index}'), quat, orientation_covariance,
                         vector([0, 0, 0]), np.zeros(9), vector([index * 30, 0, 0]), np.zeros(9))
                 else:
                     pose = types['geometry_msgs/msg/Pose'](vector([relative * 1000, index * 100, 1000], True), quat)
@@ -75,8 +78,14 @@ class IntegrationTests(unittest.TestCase):
                 write_bag(path, version)
                 report = run(root, output, Config(), log=lambda _: None)
                 self.assertEqual(report['failed_bags'], 0)
-                self.assertEqual(report['total_windows'], 5)
+                self.assertEqual(report['total_windows'], 216)
                 record = report['bags'][0]
+                self.assertEqual(len(set(record['files'])), 216)
+                self.assertEqual(len(list(output.glob('*.npz'))), 216)
+                with np.load(output / record['files'][-1], allow_pickle=False) as data:
+                    metadata = json.loads(str(data['metadata_json']))
+                    self.assertEqual(metadata['start_frame'], 215)
+                    self.assertEqual(int(data['time_ns'][0]), EPOCH + 4_300_000_000)
                 self.assertEqual(record['selection']['group'], '/vrpn_mocap/Body1_static')
                 target = output / record['files'][0]
                 self.assertEqual(target.name, 'Soccer_Mocap__accel-decel__100__take001__window00000.npz')
@@ -94,19 +103,52 @@ class IntegrationTests(unittest.TestCase):
                     for key in data.files:
                         self.assertNotEqual(data[key].dtype.kind, 'O')
 
+    def test_saves_later_windows_after_bad_first_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'rosbag2_later', seconds=1.3, unavailable_orientation_until=.2)
+            report = run(root, output, Config(), log=lambda _: None)
+            self.assertEqual(report['failed_bags'], 0)
+            self.assertEqual(report['total_windows'], 6)
+            record = report['bags'][0]
+            self.assertEqual(record['selection']['candidate_windows'], 16)
+            self.assertEqual(len(list(output.glob('*.npz'))), 6)
+            for start, name in zip(range(10, 16), record['files']):
+                self.assertTrue(name.endswith(f'__window{start:05d}.npz'))
+                with np.load(output / name, allow_pickle=False) as data:
+                    self.assertEqual(data['x'].shape, (50, 48))
+                    self.assertTrue(data['imu_valid'].all())
+                    self.assertEqual(json.loads(str(data['metadata_json']))['start_frame'], start)
+
+    def test_zero_windows_logs_the_blocking_topic_and_condition(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
+            write_bag(root / 'rosbag2_bad_orientation', seconds=1.3, unavailable_orientation_until=10)
+            logs = []
+            report = run(root, output, Config(), log=logs.append)
+            self.assertEqual(report['failed_bags'], 0)
+            self.assertEqual(report['total_windows'], 0)
+            record = report['bags'][0]
+            self.assertEqual(record['selection']['no_windows_reason'], 'no_valid_frames')
+            self.assertEqual(record['selection']['candidate_windows'], 16)
+            self.assertEqual(record['topic_diagnostics']['/ebimu/imu_1/data']['unavailable_orientation_count'], 78)
+            self.assertIn('0개 이유:', '\n'.join(logs))
+            self.assertIn('/ebimu/imu_1/data [orientation]', '\n'.join(logs))
+            self.assertIn('gap 초과 0, 값 무효 65', '\n'.join(logs))
+
     def test_resume_configuration_conflict_and_overwrite(self):
         with tempfile.TemporaryDirectory() as temp:
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'walk' / 'rosbag2_example', seconds=10.3)
-            first = run(root, output, Config(), log=lambda _: None)
+            first = run(root, output, Config(stride_frames=50), log=lambda _: None)
             files = first['bags'][0]['files']
             mtimes = [(output / name).stat().st_mtime_ns for name in files]
-            second = run(root, output, Config(), log=lambda _: None)
+            second = run(root, output, Config(stride_frames=50), log=lambda _: None)
             self.assertEqual(second['bags'][0]['status'], 'existing')
             self.assertEqual(mtimes, [(output / name).stat().st_mtime_ns for name in files])
-            third = run(root, output, Config(window_seconds=10), log=lambda _: None)
+            third = run(root, output, Config(window_seconds=10, stride_frames=50), log=lambda _: None)
             self.assertEqual(third['failed_bags'], 1)
-            fourth = run(root, output, Config(window_seconds=10), overwrite=True, log=lambda _: None)
+            fourth = run(root, output, Config(window_seconds=10, stride_frames=50), overwrite=True, log=lambda _: None)
             self.assertEqual(fourth['failed_bags'], 0)
             self.assertEqual(fourth['total_windows'], 1)
             self.assertFalse((output / files[1]).exists())
@@ -116,7 +158,7 @@ class IntegrationTests(unittest.TestCase):
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'a' / 'rosbag2_bad', missing_imu=True)
             write_bag(root / 'b' / 'rosbag2_good', group='/Body0_dynamic', duplicate_empty_dynamic=False)
-            report = run(root, output, Config(), log=lambda _: None)
+            report = run(root, output, Config(stride_frames=50), log=lambda _: None)
             self.assertEqual(report['failed_bags'], 1)
             self.assertEqual(report['total_windows'], 5)
             self.assertIn('imu_4', report['bags'][0]['error'])
@@ -128,7 +170,7 @@ class IntegrationTests(unittest.TestCase):
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             for suffix in ('', '_humble'):
                 write_bag(root / 'walk' / ('rosbag2_copy' + suffix))
-            report = run(root, output, Config(), log=lambda _: None)
+            report = run(root, output, Config(stride_frames=50), log=lambda _: None)
             self.assertEqual(report['total_windows'], 5)
             self.assertEqual(len(report['duplicate_bags_excluded']), 1)
 
@@ -136,13 +178,13 @@ class IntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'walk' / 'rosbag2_example', seconds=10.3)
-            first = run(root, output, Config(), log=lambda _: None)
+            first = run(root, output, Config(stride_frames=50), log=lambda _: None)
             files = first['bags'][0]['files']
             manifest = output / files[0].split('__window')[0]
             manifest.with_suffix('.json').unlink()
-            failed = run(root, output, Config(window_seconds=10), log=lambda _: None)
+            failed = run(root, output, Config(window_seconds=10, stride_frames=50), log=lambda _: None)
             self.assertEqual(failed['failed_bags'], 1)
-            fixed = run(root, output, Config(window_seconds=10), overwrite=True, log=lambda _: None)
+            fixed = run(root, output, Config(window_seconds=10, stride_frames=50), overwrite=True, log=lambda _: None)
             self.assertEqual(fixed['total_windows'], 1)
             self.assertEqual(fixed['failed_bags'], 0)
             self.assertFalse((output / files[1]).exists())
@@ -154,7 +196,7 @@ class IntegrationTests(unittest.TestCase):
             write_bag(path)
             before = {str(p.relative_to(path)): (p.read_bytes(), p.stat().st_mtime_ns)
                       for p in path.rglob('*') if p.is_file()}
-            run(root, output, Config(), log=lambda _: None)
+            run(root, output, Config(stride_frames=50), log=lambda _: None)
             after = {str(p.relative_to(path)): (p.read_bytes(), p.stat().st_mtime_ns)
                      for p in path.rglob('*') if p.is_file()}
             self.assertEqual(before, after)
@@ -164,7 +206,7 @@ class IntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'rosbag2_mcap', storage=StoragePlugin.MCAP)
-            report = run(root, output, Config(), log=lambda _: None)
+            report = run(root, output, Config(stride_frames=50), log=lambda _: None)
             self.assertEqual(report['failed_bags'], 0)
             self.assertEqual(report['total_windows'], 5)
 
