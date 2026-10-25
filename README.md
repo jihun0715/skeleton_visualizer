@@ -23,7 +23,11 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 Posture 모델의 Docker 환경은 workspace 최상위 `Dockerfile`로 만듭니다.
 `./scripts/docker_build.sh` 이후 `./scripts/docker.sh --dataset /path/to/dataset`을
 실행하면 `/posture_estimator`에서 학습하고 `/dataset`의 NPZ를 읽습니다.
-GT/예측 GUI 비교에는 컨테이너 실행 시 `--gui`, 테스트 시 `--visualize`를 사용합니다.
+학습은 [`config/train.json`](src/posture_estimator/config/train.json), 테스트는
+[`config/test.json`](src/posture_estimator/config/test.json)을 수정한 뒤 컨테이너 안에서
+`python -m posture_estimator.train`, `python -m posture_estimator.test`로 실행합니다.
+설정 파일 내부의 상대 경로는 해당 파일이 있는 디렉터리를 기준으로 해석합니다.
+GT/예측 GUI 비교에는 컨테이너 실행 시 `--gui`, 테스트 설정에서 `"visualize": true`를 사용합니다.
 구체적인 학습·테스트 명령과 데이터 계약은 위 posture_estimator 문서에 있습니다.
 이 패키지는 ROS 없이 실행하는 별도 Python 패키지이며 colcon 빌드에서는 제외됩니다.
 

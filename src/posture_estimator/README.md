@@ -48,24 +48,46 @@ cd /path/to/soccer_ws
 
 ## 학습
 
-컨테이너 내부 `/posture_estimator`에서 실행합니다. 아래 디렉터리는 사용자가 실제로
-선택한 **서로 분리된 bag/trial 경로**로 바꾸세요. 여러 경로를 한 번에 지정할 수 있습니다.
-디렉터리 아래의 모든 `.npz`를 재귀적으로 검색합니다.
+학습 설정은 [`config/train.json`](config/train.json), 테스트 설정은
+[`config/test.json`](config/test.json)에 따로 있습니다. 컨테이너 내부 `/posture_estimator`에서
+설정 파일을 수정한 뒤 실행하면 됩니다. 개별 학습·테스트 옵션은 명령행 인자로 받지 않습니다.
 
-```bash
-python -m posture_estimator.train \
-  --train-dir /dataset/Soccer_Mocap/train_trial_1 /dataset/Soccer_Mocap/train_trial_2 \
-  --val-dir /dataset/Soccer_Mocap/validation_trial \
-  --output runs/baseline \
-  --epochs 100 \
-  --batch-size 64 \
-  --num-workers 4 \
-  --device cuda
+`config/train.json`에서 아래 항목을 실제 데이터 경로로 바꾸세요. **서로 분리된 bag/trial 경로**를
+여러 개 지정할 수 있으며, 디렉터리 아래의 모든 `.npz`를 재귀적으로 검색합니다.
+아래는 수정할 주요 항목이며, 나머지 모델·학습 설정도 같은 파일에 있습니다.
+
+```json
+{
+  "train_dir": [
+    "/dataset/Soccer_Mocap/train_trial_1",
+    "/dataset/Soccer_Mocap/train_trial_2"
+  ],
+  "val_dir": [],
+  "output": "../runs/baseline",
+  "epochs": 100,
+  "batch_size": 64,
+  "num_workers": 4,
+  "device": "auto",
+  "resume": null
+}
 ```
 
-`--val-dir`는 선택 사항입니다. 지정하면 validation MPJPE가 가장 낮은 모델을 `best.pt`로
-저장합니다. 생략하면 training loss가 가장 낮은 모델을 저장하며, 이때는 검증 성능에 따른
-선택이 아닙니다. 임의의 NPZ 단위 random split은 수행하지 않습니다.
+실행:
+
+```bash
+python -m posture_estimator.train
+```
+
+기본 설정 파일은 현재 작업 디렉터리의 `config/train.json`입니다. 다른 설정 파일은
+`python -m posture_estimator.train --config config/my_train.json`으로 선택합니다.
+**JSON 안의 상대 경로는 해당 설정 파일이 있는 디렉터리를 기준으로 해석**합니다.
+따라서 기본 파일에서 `../runs/baseline`은 `/posture_estimator/runs/baseline`입니다.
+절대 경로와 `~`도 사용할 수 있습니다. JSON에는 주석을 넣을 수 없습니다.
+
+`val_dir`는 선택 사항입니다. 예를 들어 `["/dataset/Soccer_Mocap/validation_trial"]`로
+지정하면 validation MPJPE가 가장 낮은 모델을 `best.pt`로 저장합니다. 빈 배열 `[]`이면
+training loss가 가장 낮은 모델을 저장하며, 이때는 검증 성능에 따른 선택이 아닙니다.
+임의의 NPZ 단위 random split은 수행하지 않습니다.
 
 기본 인접 윈도우는 98% 겹칩니다. 사용자 지정 경로끼리 시간 윈도우가 겹치지 않도록
 분리해야 합니다. 완전히 같은 NPZ 파일이 train/validation에 동시에 지정되면 거부하지만,
@@ -74,21 +96,21 @@ python -m posture_estimator.train \
 
 학습·검증 batch 진행률은 tqdm에 표시하며 현재 loss와 segment 위치 오차(mm)를 보여줍니다.
 
-| 옵션 | 기본값 |
+| 설정 키 | 기본값 |
 |---|---|
-| `--embedding-size` | 512 |
-| `--hidden-size` | 512, LSTM 방향별 크기 |
-| `--num-layers` | 2 |
-| `--dropout` | 0.2 |
-| `--learning-rate` | 0.0003 |
-| `--weight-decay` | 0 |
-| `--grad-clip` | 1.0; 0이면 비활성화 |
-| `--velocity-weight` | 0; 필요하면 작은 값으로 추가 실험 |
-| `--seed` | 42 |
+| `embedding_size` | 512 |
+| `hidden_size` | 512, LSTM 방향별 크기 |
+| `num_layers` | 2 |
+| `dropout` | 0.2 |
+| `learning_rate` | 0.0003 |
+| `weight_decay` | 0 |
+| `grad_clip` | 1.0; 0이면 비활성화 |
+| `velocity_weight` | 0; 필요하면 작은 값으로 추가 실험 |
+| `seed` | 42 |
 
-Optimizer는 AdamW입니다. `--device auto`는 CUDA가 있으면 CUDA, 아니면 CPU를 사용합니다.
-GPU 메모리가 부족하면 `--batch-size`를 줄이세요. 데이터 로더 문제를 조사할 때는
-`--num-workers 0`으로 실행하면 원본 파일 경로가 포함된 오류를 바로 볼 수 있습니다.
+Optimizer는 AdamW입니다. `"device": "auto"`는 CUDA가 있으면 CUDA, 아니면 CPU를 사용합니다.
+GPU 메모리가 부족하면 `batch_size`를 줄이세요. 데이터 로더 문제를 조사할 때는
+`"num_workers": 0`으로 설정하면 원본 파일 경로가 포함된 오류를 바로 볼 수 있습니다.
 
 출력:
 
@@ -96,60 +118,83 @@ GPU 메모리가 부족하면 `--batch-size`를 줄이세요. 데이터 로더 �
 runs/baseline/
 ├── best.pt          # validation MPJPE 또는 training loss 기준 최적 모델
 ├── last.pt          # 마지막 완료 epoch; optimizer와 RNG 포함
-├── config.json      # 모델, 학습, 센서·segment 순서, 좌표계/정규화 설정
+├── config.json      # 실행 기록: 모델, 학습, 센서·segment 순서, 좌표계/정규화 설정
 ├── history.json     # epoch별 train/validation loss 및 지표
 ├── train_files.txt  # 사용한 정확한 파일 목록
 └── val_files.txt
 ```
 
-기존 결과를 실수로 덮어쓰지 않도록 새 학습에는 빈 `--output` 경로가 필요합니다.
-학습 재개는 다음과 같습니다. `--epochs`는 추가 횟수가 아니라 최종 누적 epoch 수입니다.
-모델 구조, optimizer, loss, seed 설정은 체크포인트에서 복원합니다.
+출력 폴더의 `config.json`은 실행 메타데이터를 기록한 파일이며, 입력용 `config/train.json`과
+다릅니다. 기존 결과를 실수로 덮어쓰지 않도록 새 학습에는 빈 `output` 경로가 필요합니다.
+학습을 재개하려면 `config/train.json`의 다음 항목을 바꾼 뒤 같은 명령을 실행하세요.
+`epochs`는 추가 횟수가 아니라 최종 누적 epoch 수입니다.
 
-```bash
-python -m posture_estimator.train \
-  --train-dir /dataset/Soccer_Mocap/train_trial_1 /dataset/Soccer_Mocap/train_trial_2 \
-  --val-dir /dataset/Soccer_Mocap/validation_trial \
-  --resume runs/baseline/last.pt --output runs/baseline --epochs 200
+```json
+{
+  "resume": "../runs/baseline/last.pt",
+  "output": "../runs/baseline",
+  "epochs": 200
+}
 ```
 
-재개할 때도 같은 데이터 경로를 지정하세요. 새로운 빈 output 폴더로 재개하면 history는
+모델 구조, optimizer, loss, seed 설정은 체크포인트에서 복원합니다. 재개할 때도 같은 데이터
+경로를 지정하세요. 새로운 빈 output 폴더로 재개하면 history는
 이어받지만 `best.pt`는 새로 실행한 epoch 중에서 선택합니다. 같은 폴더에서는 기존 best를 유지합니다.
+새 학습을 시작할 때는 `resume`을 다시 `null`로 바꾸세요.
 
 ## 테스트와 GT/예측 비교
 
-지정한 테스트 경로 아래 모든 NPZ를 평가합니다. 학습 경로와의 분리는 사용자가 지정합니다.
+[`config/test.json`](config/test.json)의 체크포인트와 테스트 경로를 수정합니다.
+지정한 테스트 경로 아래 모든 NPZ를 평가하며, 학습 경로와의 분리는 사용자가 지정합니다.
 
-```bash
-python -m posture_estimator.test \
-  --checkpoint runs/baseline/best.pt \
-  --test-dir /dataset/Soccer_Mocap/test_trial \
-  --output runs/test_trial \
-  --device cuda \
-  --save-predictions \
-  --visualize
+```json
+{
+  "checkpoint": "../runs/baseline/best.pt",
+  "test_dir": ["/dataset/Soccer_Mocap/test_trial"],
+  "output": "../runs/test_trial",
+  "batch_size": 64,
+  "num_workers": 4,
+  "device": "auto",
+  "save_predictions": false,
+  "visualize": false,
+  "visualization_output": null,
+  "visualize_max_frames": 500,
+  "up_axis": "z"
+}
 ```
 
-`--visualize`를 켜면 **GT 파랑 / IMU 예측 주황**을 같은 3D 좌표축 위에 표시합니다.
+컨테이너 내부 `/posture_estimator`에서 실행합니다.
+
+```bash
+python -m posture_estimator.test
+```
+
+기본 설정 파일은 `config/test.json`입니다. 다른 설정 파일은
+`python -m posture_estimator.test --config config/my_test.json`으로 선택합니다.
+학습과 마찬가지로 JSON 안의 상대 경로는 설정 파일이 있는 디렉터리를 기준으로 해석하며,
+`output`에는 빈 디렉터리를 지정해야 합니다.
+
+`"visualize": true`로 설정하면 **GT 파랑 / IMU 예측 주황**을 같은 3D 좌표축 위에 표시합니다.
 재생/일시정지 버튼과 프레임 slider가 있으며 마우스로 시점을 회전할 수 있습니다.
-실제 mocap의 수직축이 Y라면 `--up-axis y`를 사용하세요. 기본값은 Z입니다.
+실제 mocap의 수직축이 Y라면 `"up_axis": "y"`를 사용하세요. 기본값은 Z입니다.
 이 옵션은 카메라 방향만 바꾸며 데이터 calibration이나 좌표계 회전을 수행하지 않습니다.
 
 시각화는 정렬된 첫 번째 테스트 bag의 최대 500개 고유 timestamp를 사용합니다.
 겹치는 윈도우의 같은 timestamp 예측은 평균해 반복 재생을 피합니다.
-`--visualize-max-frames 1500`으로 길이를 늘릴 수 있습니다. 여러 bag 중 특정 동작을 보고 싶으면
-그 bag 경로를 `--test-dir`로 지정하세요. **평가 지표는 시각화 길이와 관계없이 모든 테스트
+`"visualize_max_frames": 1500`으로 길이를 늘릴 수 있습니다. 여러 bag 중 특정 동작을 보고 싶으면
+그 bag 경로를 `test_dir`로 지정하세요. **평가 지표는 시각화 길이와 관계없이 모든 테스트
 윈도우를 사용**하며, 같은 timestamp도 각 윈도우에 나타난 횟수만큼 집계합니다.
 
-GUI가 없는 서버에서는 `--visualize` 없이 파일로 저장합니다.
+GUI가 없는 서버에서는 `config/test.json`의 다음 항목을 바꾼 뒤 같은 테스트 명령을 실행해
+파일로 저장합니다.
 
-```bash
-python -m posture_estimator.test \
-  --checkpoint runs/baseline/best.pt \
-  --test-dir /dataset/Soccer_Mocap/test_trial \
-  --output runs/test_export \
-  --visualization-output runs/test_export/overlay.gif \
-  --visualize-max-frames 250
+```json
+{
+  "output": "../runs/test_export",
+  "visualize": false,
+  "visualization_output": "../runs/test_export/overlay.gif",
+  "visualize_max_frames": 250
+}
 ```
 
 `.png`는 첫 프레임, `.gif`는 Pillow 애니메이션, `.mp4`는 ffmpeg 동영상을 저장합니다.
@@ -161,7 +206,7 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
 - `metrics.json`: 전체·하체 평균 segment 위치 오차 `mpjpe_mm`, `lower_body_mpjpe_mm`,
   좌표별 RMSE, segment별 오차, 평가 개수, 스키마. Pelvis는 전체·하체 평균에서 제외합니다.
 - `test_files.txt`: 사용한 테스트 파일 목록.
-- `predictions/*.npz`: `--save-predictions` 사용 시 `pred_pose`, `target_pose`, `time_ns`,
+- `predictions/*.npz`: `"save_predictions": true` 설정 시 `pred_pose`, `target_pose`, `time_ns`,
   `segment_names`, `source_file`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
 - `preview.npz`: 시각화 요청 시 timestamp 중복을 합친 pose와 상대 시간.
 

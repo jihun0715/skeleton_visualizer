@@ -1,12 +1,14 @@
 """Preview averaging preserves frame identity, source identity, and clip bounds."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from posture_estimator.test import PreviewCollector, build_parser
+from posture_estimator.config import load_config
+from posture_estimator.test import PreviewCollector
 
 
 EPOCH_NS = 1_750_000_000_000_000_000
@@ -154,7 +156,23 @@ def test_empty_preview_has_clear_error():
         collector.arrays()
 
 
-def test_cli_only_offers_vertical_axes_supported_by_viewer():
-    parser = build_parser()
-    up_axis = next(action for action in parser._actions if action.dest == "up_axis")
-    assert set(up_axis.choices) == {"y", "z"}
+@pytest.mark.parametrize("up_axis", ["y", "z"])
+def test_config_accepts_vertical_axes_supported_by_viewer(tmp_path, up_axis):
+    path = tmp_path / "test.json"
+    path.write_text(json.dumps({
+        "test_dir": ["/dataset/test"],
+        "checkpoint": "model.pt",
+        "up_axis": up_axis,
+    }), encoding="utf-8")
+    assert load_config(path, "test").up_axis == up_axis
+
+
+def test_config_rejects_unsupported_vertical_axis(tmp_path):
+    path = tmp_path / "test.json"
+    path.write_text(json.dumps({
+        "test_dir": ["/dataset/test"],
+        "checkpoint": "model.pt",
+        "up_axis": "x",
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="up_axis"):
+        load_config(path, "test")

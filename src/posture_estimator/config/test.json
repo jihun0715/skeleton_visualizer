@@ -1,0 +1,15 @@
+{
+  "checkpoint": "../runs/baseline/best.pt",
+  "test_dir": [
+    "/dataset/Soccer_Mocap/test_trial"
+  ],
+  "output": "../runs/test_trial",
+  "batch_size": 64,
+  "num_workers": 4,
+  "device": "auto",
+  "save_predictions": false,
+  "visualize": true,
+  "visualization_output": "../runs/test_trial/overlay.mp4",
+  "visualize_max_frames": 500,
+  "up_axis": "z"
+}

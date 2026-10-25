@@ -1,0 +1,22 @@
+{
+  "train_dir": [
+    "/dataset/Soccer_Mocap/train_trial_1",
+    "/dataset/Soccer_Mocap/train_trial_2"
+  ],
+  "val_dir": [],
+  "output": "../runs/baseline",
+  "epochs": 100,
+  "batch_size": 64,
+  "num_workers": 4,
+  "device": "auto",
+  "learning_rate": 0.0003,
+  "weight_decay": 0.0,
+  "embedding_size": 512,
+  "hidden_size": 512,
+  "num_layers": 2,
+  "dropout": 0.2,
+  "velocity_weight": 0.0,
+  "grad_clip": 1.0,
+  "seed": 42,
+  "resume": null
+}

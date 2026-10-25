@@ -1,6 +1,5 @@
 """Train a posture regressor on explicitly selected NPZ directories."""
 
-import argparse
 import json
 import math
 from pathlib import Path
@@ -8,6 +7,7 @@ from pathlib import Path
 import torch
 
 from .data import WindowDataset, discover_windows
+from .config import config_parser, load_config
 from .losses import PoseLoss
 from .model import ModelConfig, PoseEstimator
 from .runtime import (
@@ -17,26 +17,7 @@ from .runtime import (
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--train-dir", nargs="+", required=True, help="Recursively searched training directories or NPZ files")
-    parser.add_argument("--val-dir", nargs="+", help="Optional, separately selected validation paths; no automatic split")
-    parser.add_argument("--output", type=Path, default=Path("runs/posture"))
-    parser.add_argument("--epochs", type=int, default=100, help="Total epochs, also when resuming")
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--num-workers", type=int, default=4)
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--learning-rate", type=float, default=3e-4)
-    parser.add_argument("--weight-decay", type=float, default=0.0)
-    parser.add_argument("--embedding-size", type=int, default=512)
-    parser.add_argument("--hidden-size", type=int, default=512)
-    parser.add_argument("--num-layers", type=int, default=2)
-    parser.add_argument("--dropout", type=float, default=0.2)
-    parser.add_argument("--velocity-weight", type=float, default=0.0,
-                        help="Optional supervised velocity MSE weight; default position-only MSE")
-    parser.add_argument("--grad-clip", type=float, default=1.0, help="Gradient norm limit; 0 disables")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--resume", type=Path, help="Restore model, optimizer, RNG and history; architecture/loss/optimizer settings come from checkpoint")
-    return parser
+    return config_parser("train", __doc__)
 
 
 def train(args):
@@ -47,7 +28,7 @@ def train(args):
         if not math.isfinite(value) or value < 0 or (key == "learning_rate" and value == 0):
             raise ValueError(f"Invalid {key}")
     if args.batch_size < 1 or args.num_workers < 0:
-        raise ValueError("batch-size must be positive and num-workers nonnegative")
+        raise ValueError("batch_size must be positive and num_workers nonnegative")
     device = resolve_device(args.device)
     train_paths = discover_windows(args.train_dir)
     val_paths = discover_windows(args.val_dir) if args.val_dir else []
@@ -88,11 +69,11 @@ def train(args):
             if len(checkpoint["cuda_rng_states"]) == torch.cuda.device_count():
                 torch.cuda.set_rng_state_all(checkpoint["cuda_rng_states"])
     if start_epoch >= args.epochs:
-        raise ValueError(f"Checkpoint already completed {start_epoch} epochs; increase --epochs")
+        raise ValueError(f"Checkpoint already completed {start_epoch} epochs; increase epochs in the train config")
     output = args.output.expanduser().resolve()
     if output.exists() and any(output.iterdir()):
         if not checkpoint or (output / "last.pt").resolve() != args.resume.expanduser().resolve():
-            raise ValueError(f"Output directory is not empty: {output}. Use a new --output, or resume this run's last.pt.")
+            raise ValueError(f"Output directory is not empty: {output}. Change output in the train config, or set resume to this run's last.pt.")
     if checkpoint and not (output / "best.pt").exists():
         best = None
         print("No best.pt in the output directory: selecting a new best from the resumed epochs.")
@@ -148,8 +129,9 @@ def train(args):
 
 def main(argv=None):
     parser = build_parser()
-    args = parser.parse_args(argv)
+    cli = parser.parse_args(argv)
     try:
+        args = load_config(cli.config, "train")
         train(args)
     except (ValueError, OSError) as error:
         parser.error(str(error))

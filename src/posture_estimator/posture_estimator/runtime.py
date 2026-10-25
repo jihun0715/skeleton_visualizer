@@ -29,7 +29,7 @@ def resolve_device(value: str) -> torch.device:
     device = torch.device(value)
     if device.type == "cuda":
         if not torch.cuda.is_available():
-            raise ValueError("CUDA is unavailable. Check NVIDIA drivers/container --gpus or use --device cpu.")
+            raise ValueError("CUDA is unavailable. Check NVIDIA drivers/container --gpus or set device to cpu in the config.")
         if device.index is not None and device.index >= torch.cuda.device_count():
             raise ValueError(f"CUDA device {device.index} is unavailable inside this container")
     elif device.type == "mps":

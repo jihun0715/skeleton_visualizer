@@ -1,12 +1,12 @@
 """Evaluate specified NPZ paths and optionally overlay GT/predicted skeletons."""
 
-import argparse
 import json
 from pathlib import Path
 
 import numpy as np
 
 from .data import WindowDataset, discover_windows
+from .config import config_parser, load_config
 from .losses import PoseLoss
 from .runtime import load_checkpoint, make_loader, resolve_device, run_epoch, write_json
 
@@ -55,25 +55,12 @@ class PreviewCollector:
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--test-dir", nargs="+", required=True, help="Evaluate every NPZ recursively under these paths")
-    parser.add_argument("--output", type=Path, default=Path("runs/test"))
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--num-workers", type=int, default=4)
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--save-predictions", action="store_true", help="Write per-window prediction/GT NPZ files")
-    parser.add_argument("--visualize", action="store_true", help="Open interactive GT/prediction overlay (GUI display required)")
-    parser.add_argument("--visualization-output", type=Path, help="Save overlay .png/.gif/.mp4; works without a display")
-    parser.add_argument("--visualize-max-frames", type=int, default=500,
-                        help="Preview this many unique frames of the first selected bag; metrics still use ALL test windows")
-    parser.add_argument("--up-axis", choices=("y", "z"), default="z", help="Viewer's vertical axis; does not change model coordinates")
-    return parser
+    return config_parser("test", __doc__)
 
 
 def evaluate(args):
     if args.visualize_max_frames < 1:
-        raise ValueError("visualize-max-frames must be positive")
+        raise ValueError("visualize_max_frames must be positive")
     device = resolve_device(args.device)
     checkpoint, model = load_checkpoint(args.checkpoint)
     dataset = WindowDataset(discover_windows(args.test_dir), expected_schema=checkpoint["schema"])
@@ -85,7 +72,7 @@ def evaluate(args):
                          checkpoint["train_config"]["velocity_weight"])
     output = args.output.expanduser().resolve()
     if output.exists() and any(output.iterdir()):
-        raise ValueError(f"Output directory is not empty: {output}. Choose a new --output.")
+        raise ValueError(f"Output directory is not empty: {output}. Change output in the test config.")
     output.mkdir(parents=True, exist_ok=True)
     (output / "test_files.txt").write_text("".join(f"{path}\n" for path in dataset.paths), encoding="utf-8")
     preview = PreviewCollector(dataset, args.visualize_max_frames) if (args.visualize or args.visualization_output) else None
@@ -128,8 +115,9 @@ def evaluate(args):
 
 def main(argv=None):
     parser = build_parser()
-    args = parser.parse_args(argv)
+    cli = parser.parse_args(argv)
     try:
+        args = load_config(cli.config, "test")
         evaluate(args)
     except (ValueError, OSError, RuntimeError) as error:
         parser.error(str(error))

@@ -16,6 +16,12 @@ from posture_estimator.train import main as train_main
 from test_data import save_window, window_payload
 
 
+def _write_config(path, settings):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    return path
+
+
 @pytest.fixture(autouse=True)
 def single_cpu_thread():
     previous = torch.get_num_threads()
@@ -107,13 +113,23 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         for index in range(count):
             save_window(directory / f"window{index:05d}.npz", payload)
     run = tmp_path / "run"
-    train_main([
-        "--train-dir", str(training), "--val-dir", str(validation),
-        "--output", str(run), "--epochs", "2", "--batch-size", "2",
-        "--num-workers", "0", "--device", "cpu", "--embedding-size", "8",
-        "--hidden-size", "8", "--num-layers", "1", "--dropout", "0",
-        "--learning-rate", "0.01", "--velocity-weight", "0.001",
-    ])
+    # Paths resolve relative to each config file, independent of the process cwd.
+    train_config = _write_config(tmp_path / "config" / "train.json", {
+        "train_dir": ["../training/bag"],
+        "val_dir": ["../validation/bag"],
+        "output": "../run",
+        "epochs": 2,
+        "batch_size": 2,
+        "num_workers": 0,
+        "device": "cpu",
+        "embedding_size": 8,
+        "hidden_size": 8,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "velocity_weight": 0.001,
+    })
+    train_main(["--config", str(train_config)])
     checkpoint, model = load_checkpoint(run / "last.pt")
     assert checkpoint["epoch"] == 2
     assert checkpoint["selection"] == "val_mpjpe_mm"
@@ -125,11 +141,17 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert torch.count_nonzero(prediction_before[:, :, 1]) == 0
 
     # Resume exercises safe checkpoint loading plus optimizer/RNG/history restoration.
-    train_main([
-        "--train-dir", str(training), "--val-dir", str(validation),
-        "--output", str(run), "--epochs", "3", "--batch-size", "2",
-        "--num-workers", "0", "--device", "cpu", "--resume", str(run / "last.pt"),
-    ])
+    resume_config = _write_config(tmp_path / "config" / "resume.json", {
+        "train_dir": ["../training/bag"],
+        "val_dir": ["../validation/bag"],
+        "output": "../run",
+        "epochs": 3,
+        "batch_size": 2,
+        "num_workers": 0,
+        "device": "cpu",
+        "resume": "../run/last.pt",
+    })
+    train_main(["--config", str(resume_config)])
     resumed, resumed_model = load_checkpoint(run / "last.pt")
     assert resumed["epoch"] == 3
     assert resumed["model_config"] == checkpoint["model_config"]
@@ -139,11 +161,17 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
 
     output = tmp_path / "evaluation"
     image = tmp_path / "overlay.png"
-    evaluate_main([
-        "--checkpoint", str(run / "last.pt"), "--test-dir", str(testing),
-        "--output", str(output), "--batch-size", "1", "--num-workers", "0",
-        "--device", "cpu", "--save-predictions", "--visualization-output", str(image),
-    ])
+    test_config = _write_config(tmp_path / "config" / "test.json", {
+        "checkpoint": "../run/last.pt",
+        "test_dir": ["../testing/bag"],
+        "output": "../evaluation",
+        "batch_size": 1,
+        "num_workers": 0,
+        "device": "cpu",
+        "save_predictions": True,
+        "visualization_output": "../overlay.png",
+    })
+    evaluate_main(["--config", str(test_config)])
     results = json.loads((output / "metrics.json").read_text())
     assert results["windows"] == 2
     assert results["window_frames"] == 12
@@ -168,6 +196,11 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
 
 def test_identical_train_and_validation_files_rejected(tmp_path):
     path = save_window(tmp_path / "sample.npz")
+    config = _write_config(tmp_path / "train.json", {
+        "train_dir": [str(path)],
+        "val_dir": [str(path)],
+        "device": "cpu",
+    })
     with pytest.raises(SystemExit) as error:
-        train_main(["--train-dir", str(path), "--val-dir", str(path), "--device", "cpu"])
+        train_main(["--config", str(config)])
     assert error.value.code == 2
