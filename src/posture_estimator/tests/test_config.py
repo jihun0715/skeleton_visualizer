@@ -59,6 +59,7 @@ class ConfigTests(unittest.TestCase):
         test = load_config(self.write({"test_dir": ["test"], "checkpoint": "best.pt"}), "test")
         self.assertIsNone(test.visualization_output)
         self.assertFalse(test.visualize)
+        self.assertEqual(test.visualize_max_sequences, 5)
         self.assertFalse(test.rotation_randomize)
         self.assertEqual(test.rotation_max_degrees, 20.0)
         self.assertEqual(test.seed, 42)
@@ -131,6 +132,8 @@ class ConfigTests(unittest.TestCase):
         for key, value in (
             ("test_dir", []), ("checkpoint", ""), ("visualize", "false"),
             ("save_predictions", 1), ("visualize_max_frames", 0),
+            ("visualize_max_sequences", 0), ("visualize_max_sequences", 1.5),
+            ("visualize_max_sequences", True),
             ("up_axis", "x"), ("visualization_output", "overlay.pdf"),
         ):
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):

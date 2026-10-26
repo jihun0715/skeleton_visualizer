@@ -57,7 +57,7 @@ def _make_figure(show: bool) -> Any:
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.figure import Figure
 
-        figure = Figure(figsize=(10, 8))
+        figure = Figure(figsize=(14, 10))
         FigureCanvasAgg(figure)
         return figure
 
@@ -76,7 +76,7 @@ def _make_figure(show: bool) -> Any:
             f"Matplotlib backend {backend!r} cannot open an interactive window. "
             "Select a GUI backend (for example TkAgg), or export with show=False."
         )
-    return plt.figure(figsize=(10, 8))
+    return plt.figure(figsize=(14, 10))
 
 
 def visualize_sequence(
@@ -91,7 +91,7 @@ def visualize_sequence(
     output: Path | None = None,
     show: bool = True,
 ) -> tuple[Any, Any | None]:
-    """Plot blue GT and orange predictions in their shared coordinate frame.
+    """Overlay blue GT and orange predictions in 3D/front/side/top views.
 
     Coordinates must be meters. Both arrays have shape ``[frames, segments, 3]``.
     Axes cover both complete sequences and keep an equal scale during playback.
@@ -115,14 +115,19 @@ def visualize_sequence(
         raise ValueError("Visualization output must end in .png, .gif, or .mp4.")
 
     from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter, writers
+    from matplotlib.collections import LineCollection
+    from matplotlib.ticker import MaxNLocator
     from mpl_toolkits.mplot3d.art3d import Line3DCollection
 
     if output is not None and output.suffix.lower() == ".mp4" and not writers.is_available("ffmpeg"):
         raise RuntimeError("MP4 export requires ffmpeg on PATH; use .gif or .png otherwise.")
 
     figure = _make_figure(show)
-    axes = figure.add_subplot(111, projection="3d")
-    figure.subplots_adjust(bottom=0.16 if show else 0.08, top=0.88)
+    axes = figure.add_subplot(221, projection="3d")
+    figure.subplots_adjust(left=0.07, right=0.96, bottom=0.18 if show else 0.10,
+                           top=0.85, hspace=0.42, wspace=0.22)
+    heading = figure.suptitle(title, fontsize=14)
+    axes.set_title("3D")
     points = np.concatenate((target.reshape(-1, 3), prediction.reshape(-1, 3)))
     lower, upper = points.min(axis=0), points.max(axis=0)
     center = (lower + upper) / 2
@@ -133,6 +138,8 @@ def visualize_sequence(
     axes.set_xlabel("X (m)")
     axes.set_ylabel("Y (m)")
     axes.set_zlabel("Z (m)")
+    for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+        axis.set_major_locator(MaxNLocator(nbins=4))
     axes.view_init(elev=18, azim=-60, vertical_axis=up_axis)
     gt_points, = axes.plot([], [], [], linestyle="", marker="o", markersize=5,
                            color=GT_COLOR, label="GT mocap")
@@ -145,6 +152,29 @@ def visualize_sequence(
     axes.add_collection(gt_lines, autolim=False)
     axes.add_collection(predicted_lines, autolim=False)
     axes.legend(loc="upper left")
+    # X is forward; the remaining horizontal axis is lateral. Projection only:
+    # neither the 3D camera option nor these views transforms pose coordinates.
+    vertical = 2 if up_axis == "z" else 1
+    lateral = 1 if up_axis == "z" else 2
+    projections = []
+    for subplot, (view_name, dimensions) in enumerate((
+        ("Front", (lateral, vertical)), ("Side", (0, vertical)), ("Top", (lateral, 0)),
+    ), start=2):
+        view = figure.add_subplot(2, 2, subplot)
+        view.set_title(view_name)
+        view.set_xlabel(f"{'XYZ'[dimensions[0]]} (m)")
+        view.set_ylabel(f"{'XYZ'[dimensions[1]]} (m)")
+        view.set_xlim(center[dimensions[0]] - half_width, center[dimensions[0]] + half_width)
+        view.set_ylim(center[dimensions[1]] - half_width, center[dimensions[1]] + half_width)
+        view.set_aspect("equal", adjustable="box")
+        view.grid(alpha=0.2)
+        gt_dots, = view.plot([], [], "o", markersize=4, color=GT_COLOR)
+        pred_dots, = view.plot([], [], "o", markersize=3, color=PREDICTION_COLOR)
+        gt_edges = LineCollection([], colors=GT_COLOR, linewidths=2, alpha=0.85)
+        pred_edges = LineCollection([], colors=PREDICTION_COLOR, linewidths=2, alpha=0.85)
+        view.add_collection(gt_edges, autolim=False)
+        view.add_collection(pred_edges, autolim=False)
+        projections.append((dimensions, gt_dots, pred_dots, gt_edges, pred_edges))
     figure.text(
         0.5, 0.025,
         "Connected points are mocap segment origins, not anatomical joint centers.",
@@ -163,18 +193,26 @@ def visualize_sequence(
         predicted_points.set_data_3d(*prediction[frame].T)
         gt_lines.set_segments(target[frame][edge_indices])
         predicted_lines.set_segments(prediction[frame][edge_indices])
+        artists = [gt_points, predicted_points, gt_lines, predicted_lines, heading]
+        for dimensions, gt_dots, pred_dots, gt_edges, pred_edges in projections:
+            gt_xy = target[frame][:, dimensions]
+            pred_xy = prediction[frame][:, dimensions]
+            gt_dots.set_data(*gt_xy.T)
+            pred_dots.set_data(*pred_xy.T)
+            gt_edges.set_segments(gt_xy[edge_indices])
+            pred_edges.set_segments(pred_xy[edge_indices])
+            artists.extend((gt_dots, pred_dots, gt_edges, pred_edges))
         # Pelvis is a fixed zero root in the learning target, so including it
         # would dilute the error compared with the evaluator's non-root MPJPE.
         mean_error_mm = (
             np.linalg.norm(target[frame, error_indices] - prediction[frame, error_indices], axis=-1).mean() * 1000
             if error_indices else 0.0
         )
-        axes.set_title(
+        heading.set_text(
             f"{title}\nFrame {frame + 1}/{frame_count} | t={times[frame] - times[0]:.3f} s | "
             f"Mean origin error {mean_error_mm:.1f} mm",
-            fontsize=12,
         )
-        return gt_points, predicted_points, gt_lines, predicted_lines
+        return tuple(artists)
 
     render(0)
     animation = None

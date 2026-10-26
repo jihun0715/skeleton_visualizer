@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from posture_estimator.config import load_config
-from posture_estimator.test import PreviewCollector
+from posture_estimator.preview import PreviewCollector
 
 
 EPOCH_NS = 1_750_000_000_000_000_000

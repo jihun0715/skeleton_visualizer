@@ -1,0 +1,84 @@
+"""Bounded, timestamp-averaged clips from distinct source bags."""
+
+import json
+
+import numpy as np
+
+
+def _source(metadata):
+    return (metadata.get("source_bag"), metadata.get("source_fingerprint"), metadata.get("group"))
+
+
+class PreviewCollector:
+    """Average overlapping predictions for one bag/group without changing GT."""
+
+    def __init__(self, dataset, max_frames: int, first_index: int = 0, metadata=None):
+        if max_frames < 1:
+            raise ValueError("max_frames must be positive")
+        self.dataset = dataset
+        self.directory = dataset.paths[first_index].parent
+        self.max_frames = max_frames
+        self.frames = {}
+        self.metadata = dataset.read_window(first_index)["metadata"] if metadata is None else metadata
+        self.source = _source(self.metadata)
+
+    def update(self, indices, predictions, targets, timestamps):
+        for index, prediction, target, time_ns in zip(indices, predictions, targets, timestamps):
+            if self.dataset.paths[index].parent != self.directory:
+                continue
+            metadata = self.dataset.read_window(index)["metadata"]
+            if _source(metadata) == self.source:
+                self.add_window(prediction, target, time_ns)
+
+    def add_window(self, prediction, target, time_ns):
+        for stamp, predicted, actual in zip(time_ns, prediction, target):
+            stamp = int(stamp)
+            if stamp in self.frames:
+                stored = self.frames[stamp]
+                if not np.allclose(stored[0], actual, rtol=0, atol=1e-6):
+                    raise ValueError("Overlapping preview windows disagree on GT at the same timestamp")
+                stored[1] += predicted
+                stored[2] += 1
+            elif len(self.frames) < self.max_frames:
+                self.frames[stamp] = [actual.copy(), predicted.astype(np.float64), 1]
+
+    def arrays(self):
+        if not self.frames:
+            raise ValueError("No preview frames collected")
+        stamps = sorted(self.frames)
+        target = np.stack([self.frames[stamp][0] for stamp in stamps])
+        prediction = np.stack([self.frames[stamp][1] / self.frames[stamp][2] for stamp in stamps])
+        times = (np.asarray(stamps, dtype=np.int64) - stamps[0]) / 1e9
+        return target, prediction, times
+
+
+class MultiPreviewCollector:
+    """Keep the first N distinct bags encountered in the sorted test loader.
+
+    One directory/group per bag is used, so duplicate exports or multiple bodies
+    from the same capture cannot consume the whole clip budget or be merged.
+    Missing source metadata falls back to the window directory.
+    """
+
+    def __init__(self, dataset, max_frames: int, max_sequences: int = 5):
+        if max_frames < 1 or max_sequences < 1:
+            raise ValueError("Preview frame and sequence limits must be positive")
+        self.dataset = dataset
+        self.max_frames = max_frames
+        self.max_sequences = max_sequences
+        self.clips = {}
+
+    def update(self, indices, predictions, targets, timestamps):
+        for index, prediction, target, time_ns in zip(indices, predictions, targets, timestamps):
+            directory = self.dataset.paths[index].parent
+            metadata = self.dataset.read_window(index)["metadata"]
+            bag = metadata.get("source_bag") or str(directory)
+            key = json.dumps([bag, metadata.get("source_fingerprint")], sort_keys=True)
+            clip = self.clips.get(key)
+            if clip is None:
+                if len(self.clips) >= self.max_sequences:
+                    continue
+                clip = PreviewCollector(self.dataset, self.max_frames, index, metadata)
+                self.clips[key] = clip
+            if directory == clip.directory and _source(metadata) == clip.source:
+                clip.add_window(prediction, target, time_ns)

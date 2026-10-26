@@ -47,6 +47,7 @@ TEST_DEFAULTS = {
     "visualize": False,
     "visualization_output": None,
     "visualize_max_frames": 500,
+    "visualize_max_sequences": 5,
     "up_axis": "z",
     "rotation_randomize": False,
     "rotation_max_degrees": 20.0,
@@ -121,7 +122,7 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
         settings[key] = _path(settings[key], key, source.parent)
 
     for key in ("epochs", "batch_size", "num_workers", "embedding_size", "hidden_size",
-                "num_layers", "seed", "visualize_max_frames"):
+                "num_layers", "seed", "visualize_max_frames", "visualize_max_sequences"):
         if key not in settings:
             continue
         minimum = 0 if key in ("num_workers", "seed") else 1

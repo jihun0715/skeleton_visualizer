@@ -40,6 +40,7 @@ class VisualizationTests(unittest.TestCase):
                 times=np.array([5.0, 5.02]),
             )
             self.assertIsNone(animation)
+            self.assertEqual(len(figure.axes), 4)
             with Image.open(output) as image:
                 self.assertEqual(image.format, "PNG")
                 self.assertGreater(image.width, 500)
@@ -54,6 +55,9 @@ class VisualizationTests(unittest.TestCase):
             self.assertEqual(axes.lines[1].get_color(), PREDICTION_COLOR)
             np.testing.assert_array_equal(np.array(axes.lines[0].get_data_3d()).T, self.target[0])
             np.testing.assert_array_equal(np.array(axes.lines[1].get_data_3d()).T, self.prediction[0])
+            for view, dimensions in zip(figure.axes[1:], ((1, 2), (0, 2), (1, 0))):
+                np.testing.assert_array_equal(np.array(view.lines[0].get_data()).T,
+                                              self.target[0][:, dimensions])
 
     def test_gif_has_multiple_frames_and_fixed_limits(self):
         from PIL import Image
@@ -66,6 +70,8 @@ class VisualizationTests(unittest.TestCase):
             limits_before = figure.axes[0].get_w_lims()
             animation._func(1)
             self.assertEqual(figure.axes[0].get_w_lims(), limits_before)
+            np.testing.assert_array_equal(np.array(figure.axes[1].lines[1].get_data()).T,
+                                          self.prediction[1][:, (1, 2)])
             with Image.open(output) as image:
                 self.assertEqual(image.n_frames, 2)
 
@@ -73,6 +79,8 @@ class VisualizationTests(unittest.TestCase):
         figure, _ = visualize_sequence(self.target, self.prediction, self.names, show=False, up_axis="y")
         np.testing.assert_array_equal(np.array(figure.axes[0].lines[0].get_data_3d()).T, self.target[0])
         self.assertEqual(figure.axes[0].get_ylabel(), "Y (m)")
+        np.testing.assert_array_equal(np.array(figure.axes[1].lines[0].get_data()).T,
+                                      self.target[0][:, (2, 1)])
 
     def test_validation_rejects_wrong_shape_nonfinite_and_bad_times(self):
         invalid = self.prediction.copy()
@@ -108,9 +116,9 @@ class VisualizationTests(unittest.TestCase):
         target = np.zeros((1, 2, 3))
         prediction = np.array([[[1.0, 0, 0], [0.03, 0.04, 0]]])
         figure, _ = visualize_sequence(target, prediction, ["Pelvis", "LThigh"], show=False)
-        self.assertIn("Mean origin error 50.0 mm", figure.axes[0].get_title())
+        self.assertIn("Mean origin error 50.0 mm", figure._suptitle.get_text())
         figure, _ = visualize_sequence(target[:, :1], prediction[:, :1], ["Pelvis"], show=False)
-        self.assertIn("Mean origin error 0.0 mm", figure.axes[0].get_title())
+        self.assertIn("Mean origin error 0.0 mm", figure._suptitle.get_text())
 
 
 if __name__ == "__main__":

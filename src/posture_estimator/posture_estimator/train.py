@@ -134,7 +134,10 @@ def train(args):
         print(json.dumps({"epoch": epoch, "train_mpjpe_mm": train_result["mpjpe_mm"],
                           "val_mpjpe_mm": val_result["mpjpe_mm"] if val_result else None,
                           "best": best, "selection": selection}))
-    print(f"Saved checkpoints and history: {output}")
+    from .reporting import plot_training_history
+
+    plot_training_history(history, output / "training_curves.png")
+    print(f"Saved checkpoints, history and training curves: {output}")
     return history
 
 

@@ -135,6 +135,7 @@ runs/baseline/
 ├── last.pt          # 마지막 완료 epoch; optimizer와 RNG 포함
 ├── config.json      # 실행 기록: 모델, 학습, 센서·segment 순서, 좌표계/정규화 설정
 ├── history.json     # epoch별 train/validation loss 및 지표
+├── training_curves.png # 학습 완료 시 전체 epoch의 loss·전체/하체 MPJPE 그래프
 ├── train_files.txt  # 사용한 정확한 파일 목록
 └── val_files.txt
 ```
@@ -265,6 +266,7 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
   "visualize": false,
   "visualization_output": null,
   "visualize_max_frames": 500,
+  "visualize_max_sequences": 5,
   "up_axis": "z"
 }
 ```
@@ -280,15 +282,19 @@ python -m posture_estimator.test
 학습과 마찬가지로 JSON 안의 상대 경로는 설정 파일이 있는 디렉터리를 기준으로 해석하며,
 `output`에는 빈 디렉터리를 지정해야 합니다.
 
-`"visualize": true`로 설정하면 **GT 파랑 / IMU 예측 주황**을 같은 3D 좌표축 위에 표시합니다.
-재생/일시정지 버튼과 프레임 slider가 있으며 마우스로 시점을 회전할 수 있습니다.
+`"visualize": true`로 설정하면 첫 번째 bag의 **GT 파랑 / IMU 예측 주황**을
+**3D·정면·측면·위쪽의 4개 화면**에 함께 표시합니다. 재생/일시정지 버튼과 프레임 slider가
+있으며 3D 화면은 마우스로 시점을 회전할 수 있습니다. 모든 영상과 그래프를 저장한 후 GUI를 엽니다.
 정규화된 포즈는 Z-up이므로 `"up_axis": "z"`를 사용하세요.
 이 옵션은 카메라 방향만 바꾸며 Y-up 원본 데이터를 Z-up으로 변환하지 않습니다.
 
-시각화는 정렬된 첫 번째 테스트 bag의 최대 500개 고유 timestamp를 사용합니다.
-겹치는 윈도우의 같은 timestamp 예측은 평균해 반복 재생을 피합니다.
-`"visualize_max_frames": 1500`으로 길이를 늘릴 수 있습니다. 여러 bag 중 특정 동작을 보고 싶으면
-그 bag 경로를 `test_dir`로 지정하세요. **평가 지표는 시각화 길이와 관계없이 모든 테스트
+시각화는 정렬된 테스트 파일 순서에서 **서로 다른 bag 최대 5개**를 선택하고,
+**bag마다 최대 500개 고유 timestamp**를 사용합니다. Bag이 5개보다 적으면 있는 만큼만 저장합니다.
+`"visualize_max_sequences": 5`로 개수, `"visualize_max_frames": 1500`으로 길이를 바꿀 수 있습니다.
+같은 bag의 여러 윈도우를 별도 영상으로 세지 않으며, 겹친 timestamp의 예측은 평균합니다.
+같은 bag의 여러 body/group 또는 중복 export가 있으면 처음 만난 directory/group 하나만 표시합니다.
+서로 다른 bag의 timestamp는 합치지 않습니다. 특정 동작을 보고 싶으면 그 bag 경로를
+`test_dir`로 지정하세요. **평가 지표는 시각화 개수·길이와 관계없이 모든 테스트
 윈도우를 사용**하며, 같은 timestamp도 각 윈도우에 나타난 횟수만큼 집계합니다.
 
 GUI가 없는 서버에서는 `config/test.json`의 다음 항목을 바꾼 뒤 같은 테스트 명령을 실행해
@@ -298,12 +304,17 @@ GUI가 없는 서버에서는 `config/test.json`의 다음 항목을 바꾼 뒤 
 {
   "output": "../runs/test_export",
   "visualize": false,
-  "visualization_output": "../runs/test_export/overlay.gif",
-  "visualize_max_frames": 250
+  "visualization_output": "../runs/test_export/overlay.mp4",
+  "visualize_max_frames": 500,
+  "visualize_max_sequences": 5
 }
 ```
 
 `.png`는 첫 프레임, `.gif`는 Pillow 애니메이션, `.mp4`는 ffmpeg 동영상을 저장합니다.
+위 설정이면 `overlay.mp4`, `overlay_02.mp4`, …, `overlay_05.mp4`가 생성됩니다.
+`visualization_output`은 첫 영상의 파일 경로이며, 나머지는 같은 위치에 번호를 붙입니다.
+`visualize: false`여도 `visualization_output`을 지정하면 영상과 그래프를 모두 저장합니다.
+`visualize: true`, `visualization_output: null`이면 영상 파일 없이 그래프 저장과 첫 bag의 GUI만 실행합니다.
 Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력은 timestamp 간격의 중앙값으로
 재생하므로 누락 구간이 있으면 실제 경과 시간과 재생 시간은 달라질 수 있습니다.
 
@@ -315,7 +326,23 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
 - `predictions/*.npz`: `"save_predictions": true` 설정 시 `pred_pose`, `target_pose`, `time_ns`,
   `segment_names`, `source_file`, `target_transform_json`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
   `mocap_noise: true`이면 `noisy_target_pose`도 포함합니다.
-- `preview.npz`: 시각화 요청 시 timestamp 중복을 합친 pose와 상대 시간, `target_transform_json`.
+- `preview.npz`, `preview_02.npz`, …: bag별 timestamp 중복을 합친 pose, 상대 시간 `time`,
+  원본 `time_ns`, `target_transform_json`, 원본 metadata `source_json`.
+- `visualizations/01_<bag명>/` 등의 bag별 폴더:
+  - `error_over_time.png`: 시간별 전체·하체 평균 위치 오차(mm), pelvis 제외.
+  - `per_segment_error.png`: 해당 clip의 segment별 평균 위치 오차(mm), pelvis 제외.
+  - `foot_xyz.png`: 좌우 발의 XYZ GT/예측 궤적(m). 골반 상대·yaw 정규화 좌표이며 세계 좌표의 이동 경로는 아닙니다.
+- `visualizations/per_segment_error_all_test.png`: 모든 테스트 윈도우의 segment별 오차.
+- `visualizations/training_curves.png`: 평가한 checkpoint에 저장된 epoch까지의 train/validation
+  loss·전체/하체 MPJPE. Validation 기록이 없으면 train만 표시합니다. 전체 학습 이력은 train의
+  `output/training_curves.png`에서 확인합니다.
+- `visualizations/manifest.json`: 선택된 bag·group·원본 디렉터리, 프레임 수, 시간 범위, 생성 파일 경로.
+
+위 시각화 파일은 `visualize: true` 또는 `visualization_output` 지정 시 생성합니다.
+Bag별 그래프는 중복 timestamp를 합치고 예측을 평균한 **짧은 clip**의 결과이므로,
+전체 테스트 윈도우를 중복 포함 집계한 `metrics.json` 및 전체 테스트 막대그래프와 수치가 다를 수 있습니다.
+GT는 항상 노이즈 주입 전의 정규화 GT입니다. 학습 곡선에서는 train의 augmentation/dropout 및
+GT 노이즈가 켜져 있을 수 있으므로 clean validation 곡선과 학습 조건이 다릅니다.
 
 여기서 MPJPE라는 키는 편의를 위한 이름이며 측정 대상은 **해부학적 관절 중심이 아닌
 mocap segment 원점**입니다. 스켈레톤 연결선 역시 이 원점 사이를 잇는 표시용 graph입니다.

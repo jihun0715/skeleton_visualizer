@@ -19,5 +19,6 @@
   "visualize": true,
   "visualization_output": "../runs/test_trial/overlay.mp4",
   "visualize_max_frames": 500,
+  "visualize_max_sequences": 5,
   "up_axis": "z"
 }

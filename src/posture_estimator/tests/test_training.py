@@ -219,6 +219,12 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         assert np.all(np.diff(preview["time"]) > 0)
     assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert image.stat().st_size > 1000
+    manifest = json.loads((output / "visualizations/manifest.json").read_text())
+    assert len(manifest["clips"]) == 1
+    assert manifest["clips"][0]["frames"] == 6
+    assert manifest["checkpoint_epoch"] == 3
+    assert (output / "visualizations/training_curves.png").is_file()
+    assert (tmp_path / "run/training_curves.png").is_file()
     streams = capsys.readouterr()
     assert "Train 1/2" in streams.err
     assert "Test" in streams.err
