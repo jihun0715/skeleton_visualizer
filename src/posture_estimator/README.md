@@ -1,7 +1,8 @@
 # posture_estimator
 
-양측 허벅지·정강이의 IMU 4개로 **Pelvis 기준 mocap segment 원점 XYZ**를 예측합니다.
-`dataset_forming`이 만든 NPZ를 그대로 읽으며 ROS, SMPL, 외부 모델 가중치가 필요하지 않습니다.
+양측 허벅지·정강이의 IMU 4개로 **Pelvis 기준, yaw가 정규화된 mocap segment 원점 XYZ**를 예측합니다.
+`dataset_forming`이 만든 NPZ를 읽어 학습 시 전처리하며 원본 파일은 수정하지 않습니다.
+ROS, SMPL, 외부 모델 가중치가 필요하지 않습니다.
 현재 데이터에 score/action label이 없으므로 posture 회귀만 학습합니다.
 
 ## Docker에서 시작
@@ -68,6 +69,8 @@ cd /path/to/soccer_ws
   "batch_size": 64,
   "num_workers": 4,
   "device": "auto",
+  "rotation_randomize": true,
+  "rotation_max_degrees": 20.0,
   "resume": null
 }
 ```
@@ -107,6 +110,8 @@ training loss가 가장 낮은 모델을 저장하며, 이때는 검증 성능�
 | `grad_clip` | 1.0; 0이면 비활성화 |
 | `velocity_weight` | 0; 필요하면 작은 값으로 추가 실험 |
 | `seed` | 42 |
+| `rotation_randomize` | true; 학습 입력의 센서별 부착 회전 증강 |
+| `rotation_max_degrees` | 20.0; 회전각의 상한, 0~180도 |
 
 Optimizer는 AdamW입니다. `"device": "auto"`는 CUDA가 있으면 CUDA, 아니면 CPU를 사용합니다.
 GPU 메모리가 부족하면 `batch_size`를 줄이세요. 데이터 로더 문제를 조사할 때는
@@ -137,10 +142,52 @@ runs/baseline/
 }
 ```
 
-모델 구조, optimizer, loss, seed 설정은 체크포인트에서 복원합니다. 재개할 때도 같은 데이터
+모델 구조, optimizer, loss, seed, 회전 증강 설정은 체크포인트에서 복원합니다. 재개할 때도 같은 데이터
 경로를 지정하세요. 새로운 빈 output 폴더로 재개하면 history는
 이어받지만 `best.pt`는 새로 실행한 epoch 중에서 선택합니다. 같은 폴더에서는 기존 best를 유지합니다.
 새 학습을 시작할 때는 `resume`을 다시 `null`로 바꾸세요.
+
+## 회전 증강과 GT yaw 정규화
+
+`rotation_randomize`와 `rotation_max_degrees`는 train/test JSON에 각각 지정합니다.
+학습의 기본값은 `true`, 테스트의 기본값은 `false`이며 **validation에는 항상 증강을 끕니다**.
+테스트에서 `true`로 설정하면 부착 각도 변화에 대한 성능을 평가할 수 있습니다.
+
+각 **NPZ 시퀀스(윈도우)와 IMU마다 독립적인 회전 Q**를 뽑고, 그 윈도우의 모든 프레임에
+동일하게 적용합니다. 긴 bag 전체에 하나의 Q를 고정하는 방식은 아닙니다.
+회전축은 구면에서 균일하게, 회전각은 `[0, rotation_max_degrees]`에서 균일하게 뽑습니다.
+따라서 20이면 실제 회전각이 20도를 넘지 않습니다. Euler 각 각각에 ±20도를 넣는 방식이나
+SO(3) 부피에 대해 균일하게 뽑는 방식과는 다릅니다.
+
+입력 회전행렬에는 `R_new = R @ Q`를 적용합니다. 현재 x의 앞 12개 가속도 값은 이미
+IMU reference 좌표계 값이므로 바꾸지 않습니다. 부착축 변경에 맞춰 센서 좌표 가속도를
+`Q.T @ a_sensor`로 표현하면 `R_new @ a_new = R @ a_sensor`가 되기 때문입니다.
+이는 같은 측정 위치에서의 부착 회전 변화에 해당하며 부착 위치 이동을 모사하지 않습니다.
+학습에서는 epoch마다 새 회전을 뽑고, 테스트에서는 `seed`(기본 42)와 정렬된 윈도우 번호로
+재현합니다. 같은 파일 목록과 seed라면 batch 크기나 worker 수를 바꿔도 같은 Q를 사용합니다.
+회전 증강 설정과 seed는 학습 기록/테스트 `metrics.json`에도 남습니다.
+
+GT는 모든 train/validation/test에서 **매 프레임** 다음과 같이 정규화합니다.
+
+1. 모든 segment 위치에서 Pelvis 위치를 뺍니다.
+2. `LThigh - RThigh`를 XY 평면에 투영하고 정규화하여 왼쪽 축을 구합니다.
+3. `앞쪽 = 왼쪽 × 위쪽(+Z)`로 기준축을 구성합니다.
+4. GT 위치를 `+X 앞, +Y 왼쪽, +Z 위` 좌표로 변환합니다.
+
+Mocap 데이터는 **Z-up**이어야 하고, `Pelvis`, `LThigh`, `RThigh`가 모두 필요합니다.
+수평 허벅지 간격이 `1e-5 m` 미만인 프레임은 방향을 정할 수 없어 파일명과 프레임 번호를
+포함한 오류를 냅니다. 이 방향은 양쪽 허벅지 segment 원점으로 정의한 방향이며, 별도 골반
+orientation을 직접 측정한 값은 아닙니다. 회전은 거리와 높이를 보존합니다.
+
+GT에서 계산한 yaw는 **정답을 만드는 데만 사용하며 IMU 입력에는 사용하지 않습니다**.
+추론 모델은 IMU 4개만으로 이 정규화 좌표의 포즈를 출력합니다. World 방향은 출력하지 않으며,
+world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니다. 이 처리가 센서 간 reference
+정렬이나 모든 부착 오차를 자동 해결하거나 임의 부착에 대한 정확도를 보장하지는 않습니다.
+
+**이 변경 이전의 world 축 기반 체크포인트는 호환되지 않습니다.** 혼용을 거부하며,
+`resume: null`과 새 `output` 경로로 다시 학습해야 합니다. 기존 NPZ는 재생성할 필요가 없습니다
+(위의 Z-up/segment 조건을 만족할 때). GT, 예측 저장, 시각화, loss, MPJPE는 모두 새 좌표계를 사용합니다.
+따라서 기존 world 축 MPJPE와 직접 비교할 수 없습니다.
 
 ## 테스트와 GT/예측 비교
 
@@ -155,6 +202,9 @@ runs/baseline/
   "batch_size": 64,
   "num_workers": 4,
   "device": "auto",
+  "rotation_randomize": false,
+  "rotation_max_degrees": 20.0,
+  "seed": 42,
   "save_predictions": false,
   "visualize": false,
   "visualization_output": null,
@@ -176,8 +226,8 @@ python -m posture_estimator.test
 
 `"visualize": true`로 설정하면 **GT 파랑 / IMU 예측 주황**을 같은 3D 좌표축 위에 표시합니다.
 재생/일시정지 버튼과 프레임 slider가 있으며 마우스로 시점을 회전할 수 있습니다.
-실제 mocap의 수직축이 Y라면 `"up_axis": "y"`를 사용하세요. 기본값은 Z입니다.
-이 옵션은 카메라 방향만 바꾸며 데이터 calibration이나 좌표계 회전을 수행하지 않습니다.
+정규화된 포즈는 Z-up이므로 `"up_axis": "z"`를 사용하세요.
+이 옵션은 카메라 방향만 바꾸며 Y-up 원본 데이터를 Z-up으로 변환하지 않습니다.
 
 시각화는 정렬된 첫 번째 테스트 bag의 최대 500개 고유 timestamp를 사용합니다.
 겹치는 윈도우의 같은 timestamp 예측은 평균해 반복 재생을 피합니다.
@@ -207,8 +257,8 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
   좌표별 RMSE, segment별 오차, 평가 개수, 스키마. Pelvis는 전체·하체 평균에서 제외합니다.
 - `test_files.txt`: 사용한 테스트 파일 목록.
 - `predictions/*.npz`: `"save_predictions": true` 설정 시 `pred_pose`, `target_pose`, `time_ns`,
-  `segment_names`, `source_file`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
-- `preview.npz`: 시각화 요청 시 timestamp 중복을 합친 pose와 상대 시간.
+  `segment_names`, `source_file`, `target_transform_json`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
+- `preview.npz`: 시각화 요청 시 timestamp 중복을 합친 pose와 상대 시간, `target_transform_json`.
 
 여기서 MPJPE라는 키는 편의를 위한 이름이며 측정 대상은 **해부학적 관절 중심이 아닌
 mocap segment 원점**입니다. 스켈레톤 연결선 역시 이 원점 사이를 잇는 표시용 graph입니다.
@@ -221,7 +271,7 @@ x [B,T,48]
   → 2-layer BiLSTM (hidden=512 each direction)
   → shared features [B,T,1024]
   → pose Linear head
-  → pelvis-relative XYZ [B,T,J,3]
+  → pelvis-relative, yaw-normalized XYZ [B,T,J,3]
 ```
 
 `model.py`의 `backbone`, `pose_head`, `forward_features()`를 분리했습니다. 나중에 score 정답이
@@ -238,19 +288,21 @@ L = L_position + velocity_weight * L_velocity
 dt = 1 / sample_rate_hz
 ```
 
-`velocity_weight=0`이 기본입니다. 양수로 설정하면 GT의 움직임 속도까지 맞춥니다.
+`velocity_weight=0`이 기본입니다. 양수로 설정하면 yaw 정규화 좌표에서의 GT 변화율까지 맞춥니다.
+World 좌표계에서의 관절 속도나 사람이 방향을 전환하는 yaw 각속도를 맞추는 loss는 아닙니다.
 현재 target이 segment 원점이므로 해부학적 bone-length 제약이나 관절 회전/FK loss는 넣지 않았습니다.
 BiLSTM은 윈도우 전체를 사용하므로 각 프레임에 미래 문맥이 들어갑니다. 무지연 causal 추론 모델은 아닙니다.
 
 ## NPZ 계약
 
-`allow_pickle=False`로 로드합니다. 입력은 이미 정규화된 `x`를 그대로 사용하며,
-가속도를 다시 30으로 나누거나 feature를 재배열하지 않습니다.
+`allow_pickle=False`로 로드합니다. 가속도를 다시 30으로 나누거나 feature를 재배열하지 않습니다.
+`rotation_randomize`가 켜져 있으면 x의 회전행렬 부분만 증강하며, y에는 위의 yaw 정규화를 적용합니다.
 
 ```text
 x = [4 IMU 가속도 12값 / 30, 4 IMU 회전행렬 36값]  → [T,48]
 IMU 순서 = LThigh, RThigh, LShank, RShank
-y = Pelvis 위치를 뺀 segment XYZ                   → [T,3J]
+y (NPZ 원본) = Pelvis 위치를 뺀 segment XYZ         → [T,3J]
+target (학습/평가) = y를 프레임별 yaw 정규화         → [T,J,3]
 ```
 
 기본 T=50, J=15지만 실제 shape, sampling rate, segment 순서와 전처리 설정은 파일에서 읽습니다.

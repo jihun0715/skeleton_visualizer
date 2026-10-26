@@ -23,6 +23,8 @@ TRAIN_DEFAULTS = {
     "velocity_weight": 0.0,
     "grad_clip": 1.0,
     "seed": 42,
+    "rotation_randomize": True,
+    "rotation_max_degrees": 20.0,
     "resume": None,
 }
 
@@ -36,6 +38,9 @@ TEST_DEFAULTS = {
     "visualization_output": None,
     "visualize_max_frames": 500,
     "up_axis": "z",
+    "rotation_randomize": False,
+    "rotation_max_degrees": 20.0,
+    "seed": 42,
 }
 
 
@@ -112,7 +117,8 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
         minimum = 0 if key in ("num_workers", "seed") else 1
         if type(settings[key]) is not int or settings[key] < minimum:
             raise ValueError(f"{key} must be an integer >= {minimum}")
-    for key in ("learning_rate", "weight_decay", "dropout", "velocity_weight", "grad_clip"):
+    for key in ("learning_rate", "weight_decay", "dropout", "velocity_weight", "grad_clip",
+                "rotation_max_degrees"):
         if key not in settings:
             continue
         value = settings[key]
@@ -122,7 +128,9 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
             raise ValueError("learning_rate must be positive")
         if key == "dropout" and value >= 1:
             raise ValueError("dropout must be in [0, 1)")
-    for key in ("save_predictions", "visualize"):
+        if key == "rotation_max_degrees" and value > 180:
+            raise ValueError("rotation_max_degrees must be in [0, 180]")
+    for key in ("save_predictions", "visualize", "rotation_randomize"):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key} must be true or false")
     device = settings["device"]

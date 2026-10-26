@@ -92,9 +92,12 @@ def evaluate(args):
                     output / "predictions" / f"{index:08d}_{source.stem}.npz",
                     pred_pose=prediction, target_pose=target, time_ns=time_ns,
                     segment_names=np.asarray(schema["segment_names"]), source_file=np.asarray(str(source)),
+                    target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
                 )
 
-    result = run_epoch(model, loader, criterion, device, callback=on_batch, description="Test")
+    result = run_epoch(model, loader, criterion, device, callback=on_batch, description="Test",
+                       rotation_randomize=args.rotation_randomize,
+                       rotation_max_degrees=args.rotation_max_degrees, rotation_seed=args.seed)
     result.update({"checkpoint": str(args.checkpoint.resolve()), "epoch": checkpoint["epoch"],
                    "test_dirs": [str(Path(p).resolve()) for p in args.test_dir],
                    "schema": schema, "model_config": checkpoint["model_config"]})
@@ -105,10 +108,11 @@ def evaluate(args):
         from .visualization import visualize_sequence
         target, prediction, times = preview.arrays()
         np.savez_compressed(output / "preview.npz", target_pose=target, pred_pose=prediction,
-                            time=times, segment_names=np.asarray(schema["segment_names"]))
+                            time=times, segment_names=np.asarray(schema["segment_names"]),
+                            target_transform_json=np.asarray(json.dumps(schema["target_transform"])))
         visualize_sequence(target, prediction, schema["segment_names"], times=times,
                            sample_rate_hz=schema["sample_rate_hz"], up_axis=args.up_axis,
-                           title=f"{preview.directory.name}: pelvis-relative segment origins",
+                           title=f"{preview.directory.name}: pelvis-relative, yaw-normalized segment origins",
                            output=args.visualization_output, show=args.visualize)
     return result
 

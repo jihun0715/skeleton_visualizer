@@ -18,5 +18,7 @@
   "velocity_weight": 0.0,
   "grad_clip": 1.0,
   "seed": 42,
+  "rotation_randomize": true,
+  "rotation_max_degrees": 20.0,
   "resume": null
 }

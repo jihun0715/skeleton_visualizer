@@ -54,9 +54,33 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(train.val_dir, [])
         self.assertIsNone(train.resume)
         self.assertEqual(train.epochs, 100)
+        self.assertTrue(train.rotation_randomize)
+        self.assertEqual(train.rotation_max_degrees, 20.0)
         test = load_config(self.write({"test_dir": ["test"], "checkpoint": "best.pt"}), "test")
         self.assertIsNone(test.visualization_output)
         self.assertFalse(test.visualize)
+        self.assertFalse(test.rotation_randomize)
+        self.assertEqual(test.rotation_max_degrees, 20.0)
+        self.assertEqual(test.seed, 42)
+
+    def test_rotation_options_apply_in_both_modes(self):
+        for mode, required in (("train", {"train_dir": ["a"]}),
+                               ("test", {"test_dir": ["a"], "checkpoint": "best.pt"})):
+            for enabled, angle in ((True, 0), (False, 12.5), (True, 180)):
+                with self.subTest(mode=mode, enabled=enabled, angle=angle):
+                    settings = load_config(self.write({**required, "rotation_randomize": enabled,
+                                                      "rotation_max_degrees": angle, "seed": 17}), mode)
+                    self.assertEqual(settings.rotation_randomize, enabled)
+                    self.assertEqual(settings.rotation_max_degrees, angle)
+                    self.assertEqual(settings.seed, 17)
+            for key, value in (("rotation_randomize", "true"), ("rotation_randomize", 1),
+                               ("rotation_max_degrees", -1), ("rotation_max_degrees", 181),
+                               ("rotation_max_degrees", float("nan")),
+                               ("rotation_max_degrees", float("inf")),
+                               ("rotation_max_degrees", True), ("rotation_max_degrees", "20"),
+                               ("seed", -1)):
+                with self.subTest(mode=mode, key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    load_config(self.write({**required, key: value}), mode)
 
     def test_unknown_missing_duplicate_keys_and_malformed_json_fail(self):
         for value, mode, message in (
@@ -116,7 +140,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(test.checkpoint, train.output / "best.pt")
         self.assertEqual(test.output, root / "runs/test_trial")
         self.assertIsNone(train.resume)
-        self.assertFalse(test.visualize)
+        self.assertTrue(train.rotation_randomize)
+        self.assertFalse(test.rotation_randomize)
 
 
 if __name__ == "__main__":

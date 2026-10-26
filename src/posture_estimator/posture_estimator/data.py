@@ -1,4 +1,4 @@
-"""Read dataset_forming windows without changing their coordinate conventions."""
+"""Read dataset_forming windows and normalize mocap target heading."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import zipfile
 import numpy as np
 import torch
 from torch.utils.data import Dataset
+
+from .transforms import TARGET_TRANSFORM, normalize_pose_yaw
 
 
 IMU_NAMES = ("LThigh", "RThigh", "LShank", "RShank")
@@ -195,7 +197,9 @@ def _load_window(path: Path) -> tuple[dict, dict]:
                 "imu_names": imu_names, "segment_names": segments,
                 "sample_rate_hz": rate, "window_frames": frames,
                 "root_index": root_index, "feature_config": _feature_config(metadata, config),
+                "target_transform": copy.deepcopy(TARGET_TRANSFORM),
             }
+            y = normalize_pose_yaw(y, segments)
             return {"x": x, "y": y, "time_ns": time_ns.copy(), "metadata": metadata}, schema
     except (OSError, ValueError, KeyError, TypeError, OverflowError, EOFError, zipfile.BadZipFile) as error:
         raise ValueError(f"{path}: {error}") from error

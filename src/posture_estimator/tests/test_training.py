@@ -10,7 +10,9 @@ import torch
 from posture_estimator.losses import PoseLoss
 from posture_estimator.metrics import PoseMetrics
 from posture_estimator.model import ModelConfig, PoseEstimator
-from posture_estimator.runtime import load_checkpoint
+from posture_estimator.data import WindowDataset
+from posture_estimator.runtime import load_checkpoint, make_loader, run_epoch
+from posture_estimator.transforms import TARGET_TRANSFORM, normalize_pose_yaw
 from posture_estimator.test import main as evaluate_main
 from posture_estimator.train import main as train_main
 from test_data import save_window, window_payload
@@ -107,7 +109,7 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     training = tmp_path / "training" / "bag"
     validation = tmp_path / "validation" / "bag"
     testing = tmp_path / "testing" / "bag"
-    segments = ("LThigh", "Pelvis", "LShank")
+    segments = ("LThigh", "Pelvis", "LShank", "RThigh")
     payload = window_payload(segments=segments, frames=6)
     for directory, count in ((training, 2), (validation, 1), (testing, 2)):
         for index in range(count):
@@ -135,6 +137,10 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert checkpoint["selection"] == "val_mpjpe_mm"
     assert checkpoint["schema"]["root_index"] == 1
     assert len(checkpoint["history"]) == 2
+    assert checkpoint["schema"]["target_transform"] == TARGET_TRANSFORM
+    assert checkpoint["train_config"]["rotation_randomize"] is True
+    assert checkpoint["history"][0]["train"]["rotation_augmentation"]["rotation_randomize"] is True
+    assert checkpoint["history"][0]["validation"]["rotation_augmentation"]["rotation_randomize"] is False
     assert (run / "best.pt").is_file()
     with torch.no_grad():
         prediction_before = model(torch.from_numpy(payload["x"])[None])
@@ -169,6 +175,9 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "num_workers": 0,
         "device": "cpu",
         "save_predictions": True,
+        "rotation_randomize": True,
+        "rotation_max_degrees": 15,
+        "seed": 23,
         "visualization_output": "../overlay.png",
     })
     evaluate_main(["--config", str(test_config)])
@@ -177,21 +186,69 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert results["window_frames"] == 12
     assert results["epoch"] == 3
     assert math.isfinite(results["mpjpe_mm"])
+    assert results["rotation_augmentation"] == {
+        "rotation_randomize": True, "rotation_max_degrees": 15, "seed": 23,
+    }
     predictions = sorted((output / "predictions").glob("*.npz"))
     assert len(predictions) == 2
     with np.load(predictions[0], allow_pickle=False) as data:
-        assert data["pred_pose"].shape == (6, 3, 3)
-        np.testing.assert_array_equal(data["target_pose"], payload["pose"])
+        assert data["pred_pose"].shape == (6, 4, 3)
+        np.testing.assert_array_equal(data["target_pose"], normalize_pose_yaw(payload["pose"], segments))
+        assert json.loads(data["target_transform_json"].item()) == TARGET_TRANSFORM
         np.testing.assert_array_equal(data["pred_pose"][:, 1], 0)
     with np.load(output / "preview.npz", allow_pickle=False) as preview:
         # Repeated timestamps are averaged for display, not counted twice.
-        assert preview["pred_pose"].shape == (6, 3, 3)
+        assert preview["pred_pose"].shape == (6, 4, 3)
+        np.testing.assert_array_equal(preview["target_pose"], normalize_pose_yaw(payload["pose"], segments))
         assert np.all(np.diff(preview["time"]) > 0)
     assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert image.stat().st_size > 1000
     streams = capsys.readouterr()
     assert "Train 1/2" in streams.err
     assert "Test" in streams.err
+
+    # Old output coordinates must never silently be interpreted in the new frame.
+    del checkpoint["schema"]["target_transform"]
+    torch.save(checkpoint, tmp_path / "legacy.pt")
+    with pytest.raises(ValueError, match="Old world-axis checkpoints"):
+        load_checkpoint(tmp_path / "legacy.pt")
+
+
+def test_runtime_rotation_switch_seed_and_batch_independence(tmp_path):
+    paths = [save_window(tmp_path / f"window{index}.npz") for index in range(3)]
+    dataset = WindowDataset(paths)
+    device = torch.device("cpu")
+    criterion = PoseLoss(dataset.schema["root_index"], dataset.schema["sample_rate_hz"])
+
+    class RecordingModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inputs = []
+
+        def forward(self, inputs):
+            self.inputs.append(inputs.clone())
+            return inputs.new_zeros((*inputs.shape[:2], len(dataset.schema["segment_names"]), 3))
+
+    def capture(enabled, seed, batch_size):
+        model = RecordingModel()
+        targets = []
+        loader = make_loader(dataset, batch_size=batch_size, workers=0, shuffle=False, device=device)
+        result = run_epoch(model, loader, criterion, device, rotation_randomize=enabled,
+                           rotation_max_degrees=20, rotation_seed=seed,
+                           callback=lambda batch, prediction: targets.append(batch["y"].clone()))
+        return torch.cat(model.inputs), torch.cat(targets), result
+
+    clean, clean_targets, clean_result = capture(False, 42, 2)
+    augmented, targets, result = capture(True, 42, 2)
+    repeated, _, _ = capture(True, 42, 1)
+    next_epoch, _, _ = capture(True, 43, 2)
+    assert torch.equal(clean[:, :, :12], augmented[:, :, :12])
+    assert not torch.equal(clean[:, :, 12:], augmented[:, :, 12:])
+    assert torch.equal(augmented, repeated)
+    assert not torch.equal(augmented, next_epoch)
+    assert torch.equal(clean_targets, targets)
+    assert clean_result["rotation_augmentation"]["rotation_randomize"] is False
+    assert result["rotation_augmentation"]["rotation_randomize"] is True
 
 
 def test_identical_train_and_validation_files_rejected(tmp_path):

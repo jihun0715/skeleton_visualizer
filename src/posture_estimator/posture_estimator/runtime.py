@@ -13,6 +13,7 @@ from tqdm.auto import tqdm
 
 from .metrics import PoseMetrics
 from .model import ModelConfig, PoseEstimator
+from .transforms import TARGET_TRANSFORM, randomize_imu_rotations
 
 
 def seed_everything(seed: int):
@@ -52,7 +53,8 @@ def make_loader(dataset, *, batch_size: int, workers: int, shuffle: bool,
 
 
 def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0,
-              description="Test", callback=None):
+              description="Test", callback=None, rotation_randomize=False,
+              rotation_max_degrees=20.0, rotation_seed=0):
     training = optimizer is not None
     model.train(training)
     metrics = PoseMetrics(loader.dataset.schema["segment_names"], loader.dataset.schema["root_index"])
@@ -61,7 +63,17 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
     with torch.set_grad_enabled(training):
         progress = tqdm(loader, desc=description, unit="batch", dynamic_ncols=True)
         for batch in progress:
-            inputs = batch["x"].to(device, non_blocking=True)
+            inputs = batch["x"]
+            if rotation_randomize:
+                # Seed by window index, independently of shuffle order, batch size,
+                # or worker count. Training supplies a new seed for each epoch.
+                augmented = np.stack([
+                    randomize_imu_rotations(window, rotation_max_degrees,
+                                            np.random.default_rng([rotation_seed, int(index)]))
+                    for window, index in zip(inputs.numpy(), batch["index"].tolist())
+                ])
+                inputs = torch.from_numpy(augmented)
+            inputs = inputs.to(device, non_blocking=True)
             target = batch["y"].to(device, non_blocking=True)
             if training:
                 optimizer.zero_grad(set_to_none=True)
@@ -85,6 +97,12 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                 callback(batch, prediction.detach().cpu().numpy())
     result = metrics.compute()
     result.update({f"loss_{key}": value / count for key, value in totals.items()})
+    result["target_transform"] = loader.dataset.schema["target_transform"]
+    result["rotation_augmentation"] = {
+        "rotation_randomize": rotation_randomize,
+        "rotation_max_degrees": rotation_max_degrees,
+        "seed": rotation_seed if rotation_randomize else None,
+    }
     return result
 
 
@@ -125,6 +143,12 @@ def load_checkpoint(path: Path):
         raise ValueError("Not a posture_estimator checkpoint")
     if checkpoint["format_version"] != 1:
         raise ValueError("Unsupported checkpoint format version")
+    if checkpoint["schema"].get("target_transform") != TARGET_TRANSFORM:
+        raise ValueError(
+            "Checkpoint targets are not compatible with pelvis/thigh yaw normalization. "
+            "Old world-axis checkpoints cannot be resumed or evaluated as yaw-normalized models; "
+            "start a new training run with resume=null and an empty output directory."
+        )
     model = PoseEstimator(ModelConfig(**checkpoint["model_config"]))
     model.load_state_dict(checkpoint["model_state"], strict=True)
     return checkpoint, model

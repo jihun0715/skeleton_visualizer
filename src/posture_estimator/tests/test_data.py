@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from posture_estimator.data import IMU_NAMES, SEGMENT_NAMES, WindowDataset, discover_windows
+from posture_estimator.transforms import TARGET_TRANSFORM, normalize_pose_yaw
 
 
 def window_payload(segments=SEGMENT_NAMES, frames=4, rate=50.0):
@@ -67,7 +68,7 @@ def test_discovery_reports_missing_or_empty_selected_root(tmp_path):
         discover_windows([])
 
 
-def test_inputs_preserved_and_targets_only_reshaped(tmp_path):
+def test_inputs_preserved_and_targets_yaw_normalized_without_rewriting_npz(tmp_path):
     payload = window_payload()
     dataset = WindowDataset([save_window(tmp_path / "sample.npz", payload)])
     item = dataset[0]
@@ -77,21 +78,40 @@ def test_inputs_preserved_and_targets_only_reshaped(tmp_path):
     np.testing.assert_array_equal(item["x"].numpy(), payload["x"])
     np.testing.assert_array_equal(item["x"][:, :12].numpy(), payload["acc"].reshape(4, 12) / 30)
     np.testing.assert_array_equal(item["x"][:, 12:].numpy(), payload["ori"].reshape(4, 36))
-    np.testing.assert_array_equal(item["y"].numpy(), payload["pose"])
+    np.testing.assert_array_equal(item["y"].numpy(), normalize_pose_yaw(payload["pose"], SEGMENT_NAMES))
+    assert not np.allclose(item["y"].numpy(), payload["pose"])
+    with np.load(dataset.paths[0], allow_pickle=False) as original:
+        np.testing.assert_array_equal(original["pose"], payload["pose"])
     assert item["index"] == 0
     assert dataset.schema["input_dim"] == 48
     assert dataset.schema["window_frames"] == 4
     assert dataset.schema["root_index"] == 0
+    assert dataset.schema["target_transform"] == TARGET_TRANSFORM
     assert json.loads(json.dumps(dataset.schema)) == dataset.schema
     assert dataset.read_window(0)["metadata"]["source_bag"] == "/private/example/bag"
 
 
 def test_subset_with_nonzero_pelvis_index_is_supported(tmp_path):
-    segments = ("LThigh", "Pelvis", "LShank")
+    segments = ("LThigh", "Pelvis", "LShank", "RThigh")
     dataset = WindowDataset([save_window(tmp_path / "sample.npz", window_payload(segments))])
     assert dataset.schema["root_index"] == 1
     assert dataset.schema["segment_names"] == list(segments)
-    assert dataset[0]["y"].shape == (4, 3, 3)
+    assert dataset[0]["y"].shape == (4, 4, 3)
+
+
+def test_yaw_normalization_requires_both_thighs_and_reports_source_path(tmp_path):
+    segments = ("LThigh", "Pelvis", "LShank")
+    path = save_window(tmp_path / "missing_thigh.npz", window_payload(segments))
+    with pytest.raises(ValueError, match="missing_thigh.npz.*RThigh"):
+        WindowDataset([path])
+
+
+def test_yaw_normalization_rejects_undefined_heading(tmp_path):
+    payload = window_payload()
+    payload["pose"][:, SEGMENT_NAMES.index("LThigh")] = payload["pose"][:, SEGMENT_NAMES.index("RThigh")]
+    path = save_window(tmp_path / "degenerate.npz", payload)
+    with pytest.raises(ValueError, match="degenerate.npz.*Cannot determine yaw"):
+        WindowDataset([path])
 
 
 def test_only_first_window_is_read_on_initialization(tmp_path):
