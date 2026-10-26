@@ -20,5 +20,10 @@
   "seed": 42,
   "rotation_randomize": true,
   "rotation_max_degrees": 20.0,
+  "mocap_noise": true,
+  "imu_noise": true,
+  "mocap_noise_std_mm": 1.0,
+  "imu_lin_noise_std_mps2": 0.01,
+  "imu_rot_noise_std_degrees": 0.1,
   "resume": null
 }

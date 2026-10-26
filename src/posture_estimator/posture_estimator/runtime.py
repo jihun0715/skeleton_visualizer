@@ -13,6 +13,7 @@ from tqdm.auto import tqdm
 
 from .metrics import PoseMetrics
 from .model import ModelConfig, PoseEstimator
+from .noise import NoiseConfig, apply_window_noise
 from .transforms import TARGET_TRANSFORM, randomize_imu_rotations
 
 
@@ -54,16 +55,19 @@ def make_loader(dataset, *, batch_size: int, workers: int, shuffle: bool,
 
 def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0,
               description="Test", callback=None, rotation_randomize=False,
-              rotation_max_degrees=20.0, rotation_seed=0):
+              rotation_max_degrees=20.0, rotation_seed=0, noise_config=None, noise_seed=0):
     training = optimizer is not None
     model.train(training)
     metrics = PoseMetrics(loader.dataset.schema["segment_names"], loader.dataset.schema["root_index"])
+    noise_config = noise_config if noise_config is not None else NoiseConfig()
+    noisy_metrics = PoseMetrics(metrics.names, metrics.root_index) if noise_config.mocap_noise else None
     totals = {"total": 0.0, "position": 0.0, "velocity": 0.0}
     count = 0
     with torch.set_grad_enabled(training):
         progress = tqdm(loader, desc=description, unit="batch", dynamic_ncols=True)
         for batch in progress:
             inputs = batch["x"]
+            loss_target = batch["y"]
             if rotation_randomize:
                 # Seed by window index, independently of shuffle order, batch size,
                 # or worker count. Training supplies a new seed for each epoch.
@@ -73,12 +77,27 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                     for window, index in zip(inputs.numpy(), batch["index"].tolist())
                 ])
                 inputs = torch.from_numpy(augmented)
+            if noise_config.mocap_noise or noise_config.imu_noise:
+                schema = loader.dataset.schema
+                features = schema["feature_config"]
+                augmented = [
+                    apply_window_noise(window, pose, noise_config,
+                                       root_index=schema["root_index"],
+                                       acc_divisor=features["feature_acc_divisor"],
+                                       gravity_vector=features["gravity_vector"],
+                                       seed=noise_seed, sample_index=int(index))
+                    for window, pose, index in zip(inputs.numpy(), batch["y"].numpy(),
+                                                   batch["index"].tolist())
+                ]
+                inputs = torch.from_numpy(np.stack([item[0] for item in augmented]))
+                loss_target = torch.from_numpy(np.stack([item[1] for item in augmented]))
             inputs = inputs.to(device, non_blocking=True)
             target = batch["y"].to(device, non_blocking=True)
+            supervision = loss_target.to(device, non_blocking=True) if noise_config.mocap_noise else target
             if training:
                 optimizer.zero_grad(set_to_none=True)
             prediction = model(inputs)
-            losses = criterion(prediction, target)
+            losses = criterion(prediction, supervision)
             if not torch.isfinite(losses["total"]).item():
                 raise ValueError("Non-finite loss; check input values and learning rate")
             if training:
@@ -91,10 +110,15 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
             for key in totals:
                 totals[key] += losses[key].detach().item() * size
             metrics.update(prediction, target)
+            if noisy_metrics is not None:
+                noisy_metrics.update(prediction, supervision)
             progress.set_postfix(loss=f"{totals['total'] / count:.6f}",
                                  mm=f"{metrics.compute()['mpjpe_mm']:.1f}")
             if callback is not None:
-                callback(batch, prediction.detach().cpu().numpy())
+                # Preserve clean GT for timestamp merging and visual comparison.
+                # Expose the actual loss target separately for optional export.
+                callback_batch = {**batch, "noisy_target": loss_target} if noise_config.mocap_noise else batch
+                callback(callback_batch, prediction.detach().cpu().numpy())
     result = metrics.compute()
     result.update({f"loss_{key}": value / count for key, value in totals.items()})
     result["target_transform"] = loader.dataset.schema["target_transform"]
@@ -103,6 +127,12 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
         "rotation_max_degrees": rotation_max_degrees,
         "seed": rotation_seed if rotation_randomize else None,
     }
+    result["noise_augmentation"] = noise_config.metadata(noise_seed)
+    result["metrics_target"] = "clean GT"
+    result["loss_target"] = "Gaussian-perturbed GT" if noise_config.mocap_noise else "clean GT"
+    if noisy_metrics is not None:
+        result["noisy_target_metrics"] = noisy_metrics.compute()
+        result["noisy_target_metrics"]["target"] = "Gaussian-perturbed yaw-normalized segment origins"
     return result
 
 

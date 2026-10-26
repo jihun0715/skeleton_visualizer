@@ -7,9 +7,10 @@ from pathlib import Path
 import torch
 
 from .data import WindowDataset, discover_windows
-from .config import config_parser, load_config
+from .config import NOISE_DEFAULTS, config_parser, load_config
 from .losses import PoseLoss
 from .model import ModelConfig, PoseEstimator
+from .noise import NoiseConfig
 from .runtime import (
     load_checkpoint, make_loader, resolve_device, run_epoch, save_checkpoint,
     seed_everything, write_json,
@@ -43,9 +44,11 @@ def train(args):
     settings = {key: getattr(args, key) for key in (
         "learning_rate", "weight_decay", "velocity_weight", "grad_clip", "seed",
         "rotation_randomize", "rotation_max_degrees",
+        *NOISE_DEFAULTS,
     )}
     if checkpoint:
-        settings = checkpoint["train_config"]
+        settings = {**NOISE_DEFAULTS, **checkpoint["train_config"]}
+    noise_config = NoiseConfig.from_settings(settings)
     seed_everything(settings["seed"])
     config = ModelConfig(
         input_dim=schema["input_dim"], num_segments=len(schema["segment_names"]),
@@ -92,6 +95,7 @@ def train(args):
     print(f"Input: {schema['window_frames']} x {schema['input_dim']} | target: {len(schema['segment_names'])} segment origins")
     print("Target frame: pelvis-centered, per-frame thigh yaw normalized (+X forward, +Y left, +Z up).")
     print(f"Mounting augmentation: {settings['rotation_randomize']} | max angle: {settings['rotation_max_degrees']} deg | validation: off")
+    print(f"Gaussian noise: {noise_config.metadata(settings['seed'])} | validation: off | metrics: clean GT")
     print("Split paths are user-selected. Distinct NPZ filenames do not rule out overlapping time windows.")
     if not validation_data:
         print("No validation set: best.pt is selected by training loss, not held-out accuracy.")
@@ -107,7 +111,8 @@ def train(args):
                                  grad_clip=settings["grad_clip"], description=f"Train {epoch}/{args.epochs}",
                                  rotation_randomize=settings["rotation_randomize"],
                                  rotation_max_degrees=settings["rotation_max_degrees"],
-                                 rotation_seed=settings["seed"] + epoch)
+                                 rotation_seed=settings["seed"] + epoch,
+                                 noise_config=noise_config, noise_seed=settings["seed"] + epoch)
         val_result = run_epoch(model, val_loader, criterion, device, description=f"Val {epoch}/{args.epochs}") if val_loader else None
         current = val_result["mpjpe_mm"] if val_result else train_result["loss_total"]
         improved = best is None or current < best

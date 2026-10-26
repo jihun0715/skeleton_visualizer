@@ -71,6 +71,11 @@ cd /path/to/soccer_ws
   "device": "auto",
   "rotation_randomize": true,
   "rotation_max_degrees": 20.0,
+  "mocap_noise": true,
+  "imu_noise": true,
+  "mocap_noise_std_mm": 1.0,
+  "imu_lin_noise_std_mps2": 0.01,
+  "imu_rot_noise_std_degrees": 0.1,
   "resume": null
 }
 ```
@@ -112,6 +117,11 @@ training loss가 가장 낮은 모델을 저장하며, 이때는 검증 성능�
 | `seed` | 42 |
 | `rotation_randomize` | true; 학습 입력의 센서별 부착 회전 증강 |
 | `rotation_max_degrees` | 20.0; 회전각의 상한, 0~180도 |
+| `mocap_noise` | 제공 train.json은 true; mocap 위치 노이즈 |
+| `imu_noise` | 제공 train.json은 true; 가속도·회전 노이즈 |
+| `mocap_noise_std_mm` | 1.0; 위치 XYZ 각 성분의 표준편차, mm |
+| `imu_lin_noise_std_mps2` | 0.01; 가속도 XYZ 각 성분의 표준편차, m/s² |
+| `imu_rot_noise_std_degrees` | 0.1; 회전벡터 XYZ 각 성분의 표준편차, 도 |
 
 Optimizer는 AdamW입니다. `"device": "auto"`는 CUDA가 있으면 CUDA, 아니면 CPU를 사용합니다.
 GPU 메모리가 부족하면 `batch_size`를 줄이세요. 데이터 로더 문제를 조사할 때는
@@ -142,7 +152,9 @@ runs/baseline/
 }
 ```
 
-모델 구조, optimizer, loss, seed, 회전 증강 설정은 체크포인트에서 복원합니다. 재개할 때도 같은 데이터
+모델 구조, optimizer, loss, seed, 회전 증강 및 Gaussian 노이즈 설정은 체크포인트에서 복원합니다.
+재개 시 config의 노이즈 값을 바꿔도 체크포인트 설정을 유지합니다. 노이즈 설정이 없는 기존
+체크포인트는 두 노이즈를 끈 상태로 재개합니다. 재개할 때도 같은 데이터
 경로를 지정하세요. 새로운 빈 output 폴더로 재개하면 history는
 이어받지만 `best.pt`는 새로 실행한 epoch 중에서 선택합니다. 같은 폴더에서는 기존 best를 유지합니다.
 새 학습을 시작할 때는 `resume`을 다시 `null`로 바꾸세요.
@@ -189,6 +201,45 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
 (위의 Z-up/segment 조건을 만족할 때). GT, 예측 저장, 시각화, loss, MPJPE는 모두 새 좌표계를 사용합니다.
 따라서 기존 world 축 MPJPE와 직접 비교할 수 없습니다.
 
+## Gaussian 위치·가속도·회전 노이즈
+
+노이즈 구현은 `posture_estimator/noise.py`에 있습니다. `train.json`과 `test.json`에서
+`mocap_noise`, `imu_noise`를 각각 켜고 끌 수 있습니다. 제공 학습 config는 둘 다 `true`,
+테스트 config는 둘 다 `false`입니다. 키를 생략한 기존 config는 둘 다 `false`로 동작합니다.
+**Validation에는 두 노이즈를 항상 끕니다.** 표준편차를 0으로 두면 해당 성분만 끌 수도 있습니다.
+
+`transforms.py`의 윈도우별 offset 방식처럼, 각 **윈도우·segment/IMU별로 독립적인 offset**을
+뽑고 윈도우 안의 모든 프레임에 같은 값을 적용합니다. 프레임별 백색 잡음은 아닙니다.
+학습에서는 epoch마다 다시 뽑으며 테스트에서는 `seed`와 정렬된 윈도우 번호로 재현됩니다.
+같은 파일 목록·seed라면 batch 크기·worker 수에 영향을 받지 않습니다. 세 노이즈의 난수
+스트림도 분리해 mocap 토글을 바꿔도 IMU 노이즈는 그대로 유지됩니다. 원본 NPZ는 수정하지 않습니다.
+
+- **Mocap:** yaw 정규화가 끝난 GT의 각 segment XYZ에 평균 0 Gaussian offset을 더합니다.
+  `mocap_noise_std_mm: 1.0`은 각 축 표준편차 1mm이며 내부에서는 m로 변환합니다.
+  Pelvis는 0으로 유지하고, 노이즈를 넣은 위치로 yaw를 다시 계산하지 않습니다.
+  윈도우 내 offset이 일정하므로 GT의 프레임 간 변화량은 유지됩니다.
+- **IMU 가속도:** 평균 0 Gaussian offset을 IMU reference 좌표계의 각 축에 더합니다.
+  `imu_lin_noise_std_mps2: 0.01`의 단위는 m/s²이며, NPZ에 기록된 `feature_acc_divisor`로
+  나눈 뒤 x의 앞 12개 채널에 적용합니다.
+- **IMU 회전:** `w ~ N(0, sigma² I)`인 회전벡터를 뽑아 `Q = exp([w]×)`로 변환합니다.
+  `imu_rot_noise_std_degrees`는 회전벡터 각 성분의 표준편차이고 **회전각의 상한은 아닙니다**.
+  Gaussian 꼬리를 자르지 않으며 회전행렬의 직교성과 determinant +1을 보존합니다.
+  orientation 추정 오차를 `R_new = Q @ R`로 모사하고, 가속도에도 같은 Q를 적용합니다.
+  저장된 가속도가 `a = R @ a_sensor + g`라면 `a_new = Q @ (a - g) + g`로 계산하여
+  기존 중력 보정과 일관성을 유지합니다. 이후 독립적인 가속도 Gaussian offset을 더합니다.
+
+기존 `rotation_randomize`는 **센서 부착축 변경**(`R @ Q`, reference 가속도 유지),
+새 `imu_noise`의 회전은 **orientation 추정 오차**(`Q @ R`, 가속도도 함께 변경)를 모사합니다.
+둘을 켜면 기존 부착 증강 다음에 작은 Gaussian 노이즈가 적용됩니다.
+
+`mocap_noise: true`이면 loss는 노이즈 GT를 사용합니다. 학습·테스트의 대표 MPJPE와
+시각화 GT는 노이즈를 넣기 전 정규화 GT를 사용하며, 노이즈 GT 기준 오차는
+`noisy_target_metrics`에 별도로 기록합니다. 따라서 테스트에서 mocap 노이즈만 켜면
+모델 입력/예측은 같고, loss와 `noisy_target_metrics`만 달라집니다.
+`noise_augmentation`, `metrics_target`, `loss_target`으로 사용한 조건을 확인할 수 있습니다.
+테스트에서 `save_predictions: true`이면 원래 `target_pose`와 별도로 `noisy_target_pose`도
+저장합니다. 시각화에서 겹친 윈도우를 합칠 때는 원래 GT를 사용합니다.
+
 ## 테스트와 GT/예측 비교
 
 [`config/test.json`](config/test.json)의 체크포인트와 테스트 경로를 수정합니다.
@@ -204,6 +255,11 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
   "device": "auto",
   "rotation_randomize": false,
   "rotation_max_degrees": 20.0,
+  "mocap_noise": false,
+  "imu_noise": false,
+  "mocap_noise_std_mm": 1.0,
+  "imu_lin_noise_std_mps2": 0.01,
+  "imu_rot_noise_std_degrees": 0.1,
   "seed": 42,
   "save_predictions": false,
   "visualize": false,
@@ -258,6 +314,7 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
 - `test_files.txt`: 사용한 테스트 파일 목록.
 - `predictions/*.npz`: `"save_predictions": true` 설정 시 `pred_pose`, `target_pose`, `time_ns`,
   `segment_names`, `source_file`, `target_transform_json`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
+  `mocap_noise: true`이면 `noisy_target_pose`도 포함합니다.
 - `preview.npz`: 시각화 요청 시 timestamp 중복을 합친 pose와 상대 시간, `target_transform_json`.
 
 여기서 MPJPE라는 키는 편의를 위한 이름이며 측정 대상은 **해부학적 관절 중심이 아닌
@@ -296,7 +353,8 @@ BiLSTM은 윈도우 전체를 사용하므로 각 프레임에 미래 문맥이 
 ## NPZ 계약
 
 `allow_pickle=False`로 로드합니다. 가속도를 다시 30으로 나누거나 feature를 재배열하지 않습니다.
-`rotation_randomize`가 켜져 있으면 x의 회전행렬 부분만 증강하며, y에는 위의 yaw 정규화를 적용합니다.
+`rotation_randomize`는 x의 회전행렬 부분에 부착 증강을 적용하며, y에는 위의 yaw 정규화를 적용합니다.
+`imu_noise`, `mocap_noise`가 켜져 있으면 이후 각각 입력·loss용 target에 Gaussian 노이즈를 적용합니다.
 
 ```text
 x = [4 IMU 가속도 12값 / 30, 4 IMU 회전행렬 36값]  → [T,48]

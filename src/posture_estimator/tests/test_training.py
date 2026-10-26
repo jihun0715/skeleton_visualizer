@@ -10,6 +10,7 @@ import torch
 from posture_estimator.losses import PoseLoss
 from posture_estimator.metrics import PoseMetrics
 from posture_estimator.model import ModelConfig, PoseEstimator
+from posture_estimator.noise import NoiseConfig, apply_window_noise
 from posture_estimator.data import WindowDataset
 from posture_estimator.runtime import load_checkpoint, make_loader, run_epoch
 from posture_estimator.transforms import TARGET_TRANSFORM, normalize_pose_yaw
@@ -130,6 +131,8 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "dropout": 0.0,
         "learning_rate": 0.01,
         "velocity_weight": 0.001,
+        "mocap_noise": True,
+        "imu_noise": True,
     })
     train_main(["--config", str(train_config)])
     checkpoint, model = load_checkpoint(run / "last.pt")
@@ -141,6 +144,10 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert checkpoint["train_config"]["rotation_randomize"] is True
     assert checkpoint["history"][0]["train"]["rotation_augmentation"]["rotation_randomize"] is True
     assert checkpoint["history"][0]["validation"]["rotation_augmentation"]["rotation_randomize"] is False
+    assert checkpoint["train_config"]["mocap_noise"] is True
+    assert checkpoint["history"][0]["train"]["noise_augmentation"]["imu_noise"] is True
+    assert checkpoint["history"][0]["validation"]["noise_augmentation"]["mocap_noise"] is False
+    assert checkpoint["history"][0]["validation"]["noise_augmentation"]["imu_noise"] is False
     assert (run / "best.pt").is_file()
     with torch.no_grad():
         prediction_before = model(torch.from_numpy(payload["x"])[None])
@@ -178,6 +185,8 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "rotation_randomize": True,
         "rotation_max_degrees": 15,
         "seed": 23,
+        "mocap_noise": True,
+        "imu_noise": True,
         "visualization_output": "../overlay.png",
     })
     evaluate_main(["--config", str(test_config)])
@@ -189,6 +198,11 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert results["rotation_augmentation"] == {
         "rotation_randomize": True, "rotation_max_degrees": 15, "seed": 23,
     }
+    assert results["noise_augmentation"]["mocap_noise"] is True
+    assert results["noise_augmentation"]["imu_noise"] is True
+    assert results["noise_augmentation"]["seed"] == 23
+    assert results["metrics_target"] == "clean GT"
+    assert math.isfinite(results["noisy_target_metrics"]["mpjpe_mm"])
     predictions = sorted((output / "predictions").glob("*.npz"))
     assert len(predictions) == 2
     with np.load(predictions[0], allow_pickle=False) as data:
@@ -196,6 +210,8 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         np.testing.assert_array_equal(data["target_pose"], normalize_pose_yaw(payload["pose"], segments))
         assert json.loads(data["target_transform_json"].item()) == TARGET_TRANSFORM
         np.testing.assert_array_equal(data["pred_pose"][:, 1], 0)
+        assert not np.array_equal(data["noisy_target_pose"], data["target_pose"])
+        np.testing.assert_array_equal(data["noisy_target_pose"][:, 1], 0)
     with np.load(output / "preview.npz", allow_pickle=False) as preview:
         # Repeated timestamps are averaged for display, not counted twice.
         assert preview["pred_pose"].shape == (6, 4, 3)
@@ -261,3 +277,51 @@ def test_identical_train_and_validation_files_rejected(tmp_path):
     with pytest.raises(SystemExit) as error:
         train_main(["--config", str(config)])
     assert error.value.code == 2
+
+
+def test_runtime_noise_targets_metrics_and_batch_independence(tmp_path):
+    paths = [save_window(tmp_path / f"window{index}.npz") for index in range(3)]
+    dataset = WindowDataset(paths)
+    device = torch.device("cpu")
+    config = NoiseConfig(mocap_noise=True, imu_noise=True)
+    schema = dataset.schema
+
+    class RecordingModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inputs = []
+
+        def forward(self, inputs):
+            self.inputs.append(inputs.clone())
+            return inputs.new_zeros((*inputs.shape[:2], len(schema["segment_names"]), 3))
+
+    def capture(batch_size):
+        model, observed = RecordingModel(), []
+        loader = make_loader(dataset, batch_size=batch_size, workers=0, shuffle=False, device=device)
+        criterion = PoseLoss(schema["root_index"], schema["sample_rate_hz"])
+        result = run_epoch(model, loader, criterion, device, noise_config=config, noise_seed=52,
+                           callback=lambda batch, prediction: observed.append(batch))
+        return torch.cat(model.inputs), torch.cat([b["y"] for b in observed]), \
+            torch.cat([b["noisy_target"] for b in observed]), result
+
+    inputs, clean, noisy, result = capture(2)
+    other_inputs, other_clean, other_noisy, _ = capture(1)
+    assert torch.equal(inputs, other_inputs)
+    assert torch.equal(clean, other_clean)
+    assert torch.equal(noisy, other_noisy)
+    for index in range(3):
+        original = dataset.read_window(index)
+        expected_x, expected_y = apply_window_noise(
+            original["x"], original["y"], config, root_index=schema["root_index"],
+            acc_divisor=schema["feature_config"]["feature_acc_divisor"],
+            gravity_vector=schema["feature_config"]["gravity_vector"], seed=52, sample_index=index,
+        )
+        np.testing.assert_array_equal(inputs[index].numpy(), expected_x)
+        np.testing.assert_array_equal(noisy[index].numpy(), expected_y)
+        np.testing.assert_array_equal(clean[index].numpy(), original["y"])
+    metrics = PoseMetrics(schema["segment_names"], schema["root_index"])
+    metrics.update(torch.zeros_like(clean), clean)
+    assert result["mpjpe_mm"] == pytest.approx(metrics.compute()["mpjpe_mm"])
+    expected_loss = PoseLoss(schema["root_index"], schema["sample_rate_hz"])(torch.zeros_like(noisy), noisy)
+    assert result["loss_total"] == pytest.approx(expected_loss["total"].item())
+    assert result["loss_target"] == "Gaussian-perturbed GT"

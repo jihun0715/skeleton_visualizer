@@ -8,6 +8,7 @@ import numpy as np
 from .data import WindowDataset, discover_windows
 from .config import config_parser, load_config
 from .losses import PoseLoss
+from .noise import NoiseConfig
 from .runtime import load_checkpoint, make_loader, resolve_device, run_epoch, write_json
 
 
@@ -86,18 +87,21 @@ def evaluate(args):
         if preview:
             preview.update(indices, predictions, targets, timestamps)
         if args.save_predictions:
-            for index, prediction, target, time_ns in zip(indices, predictions, targets, timestamps):
+            for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
                 source = dataset.paths[index]
+                extra = {"noisy_target_pose": batch["noisy_target"][row].numpy()} if "noisy_target" in batch else {}
                 np.savez_compressed(
                     output / "predictions" / f"{index:08d}_{source.stem}.npz",
                     pred_pose=prediction, target_pose=target, time_ns=time_ns,
                     segment_names=np.asarray(schema["segment_names"]), source_file=np.asarray(str(source)),
                     target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
+                    **extra,
                 )
 
     result = run_epoch(model, loader, criterion, device, callback=on_batch, description="Test",
                        rotation_randomize=args.rotation_randomize,
-                       rotation_max_degrees=args.rotation_max_degrees, rotation_seed=args.seed)
+                       rotation_max_degrees=args.rotation_max_degrees, rotation_seed=args.seed,
+                       noise_config=NoiseConfig.from_settings(vars(args)), noise_seed=args.seed)
     result.update({"checkpoint": str(args.checkpoint.resolve()), "epoch": checkpoint["epoch"],
                    "test_dirs": [str(Path(p).resolve()) for p in args.test_dir],
                    "schema": schema, "model_config": checkpoint["model_config"]})

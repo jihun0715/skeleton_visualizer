@@ -97,6 +97,25 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(content=content), self.assertRaisesRegex(ValueError, str(path)):
                 load_config(path, "train")
 
+    def test_noise_settings_apply_in_train_and_test(self):
+        for mode, required in (("train", {"train_dir": ["a"]}),
+                               ("test", {"test_dir": ["a"], "checkpoint": "best.pt"})):
+            defaults = load_config(self.write(required), mode)
+            self.assertFalse(defaults.mocap_noise)
+            self.assertFalse(defaults.imu_noise)
+            values = {"mocap_noise": True, "imu_noise": True, "mocap_noise_std_mm": 0.5,
+                      "imu_lin_noise_std_mps2": 0, "imu_rot_noise_std_degrees": 0.05}
+            settings = load_config(self.write({**required, **values}), mode)
+            for key, value in values.items():
+                self.assertEqual(getattr(settings, key), value)
+            for key in ("mocap_noise", "imu_noise"):
+                with self.assertRaisesRegex(ValueError, key):
+                    load_config(self.write({**required, key: "false"}), mode)
+            for key in ("mocap_noise_std_mm", "imu_lin_noise_std_mps2", "imu_rot_noise_std_degrees"):
+                for value in (-1, float("nan"), float("inf"), True, "0.1"):
+                    with self.subTest(mode=mode, key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                        load_config(self.write({**required, key: value}), mode)
+
     def test_bad_train_types_and_ranges_fail_early(self):
         for key, value in (
             ("train_dir", "a"), ("train_dir", []), ("val_dir", "a"), ("output", None),
@@ -142,6 +161,10 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(train.resume)
         self.assertTrue(train.rotation_randomize)
         self.assertFalse(test.rotation_randomize)
+        self.assertTrue(train.mocap_noise)
+        self.assertTrue(train.imu_noise)
+        self.assertFalse(test.mocap_noise)
+        self.assertFalse(test.imu_noise)
 
 
 if __name__ == "__main__":

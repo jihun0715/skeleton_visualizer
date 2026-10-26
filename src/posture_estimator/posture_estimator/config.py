@@ -7,7 +7,16 @@ from pathlib import Path
 import re
 
 
+NOISE_DEFAULTS = {
+    "mocap_noise": False,
+    "imu_noise": False,
+    "mocap_noise_std_mm": 1.0,
+    "imu_lin_noise_std_mps2": 0.01,
+    "imu_rot_noise_std_degrees": 0.1,
+}
+
 TRAIN_DEFAULTS = {
+    **NOISE_DEFAULTS,
     "val_dir": [],
     "output": "runs/posture",
     "epochs": 100,
@@ -29,6 +38,7 @@ TRAIN_DEFAULTS = {
 }
 
 TEST_DEFAULTS = {
+    **NOISE_DEFAULTS,
     "output": "runs/test",
     "batch_size": 64,
     "num_workers": 4,
@@ -118,7 +128,8 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
         if type(settings[key]) is not int or settings[key] < minimum:
             raise ValueError(f"{key} must be an integer >= {minimum}")
     for key in ("learning_rate", "weight_decay", "dropout", "velocity_weight", "grad_clip",
-                "rotation_max_degrees"):
+                "rotation_max_degrees", "mocap_noise_std_mm", "imu_lin_noise_std_mps2",
+                "imu_rot_noise_std_degrees"):
         if key not in settings:
             continue
         value = settings[key]
@@ -130,7 +141,7 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
             raise ValueError("dropout must be in [0, 1)")
         if key == "rotation_max_degrees" and value > 180:
             raise ValueError("rotation_max_degrees must be in [0, 180]")
-    for key in ("save_predictions", "visualize", "rotation_randomize"):
+    for key in ("save_predictions", "visualize", "rotation_randomize", "mocap_noise", "imu_noise"):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key} must be true or false")
     device = settings["device"]

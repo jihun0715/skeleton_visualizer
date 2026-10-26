@@ -89,5 +89,6 @@ def randomize_imu_rotations(features: np.ndarray, max_degrees: float,
     offsets = sample_mounting_rotations(rng, max_degrees).astype(features.dtype)
     result = features.copy()
     orientations = features[:, 12:].reshape(-1, 4, 3, 3)
-    result[:, 12:] = (orientations @ offsets).reshape(-1, 36)
+    # Explicit contraction avoids float32 batched-matmul errors in some BLAS builds.
+    result[:, 12:] = np.einsum('tsij,sjk->tsik', orientations, offsets).reshape(-1, 36)
     return result
