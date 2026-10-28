@@ -61,7 +61,7 @@ def evaluate(args):
                 "energy_prediction": float(heads["energy"][row]),
             })
         if preview:
-            preview.update(indices, predictions, targets, timestamps)
+            preview.update(indices, predictions, targets, timestamps, head_predictions=heads)
         if args.save_predictions:
             for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
                 source = dataset.paths[index]
@@ -114,6 +114,7 @@ def evaluate(args):
             first = next(iter(preview.clips.values()))
             target, prediction, times = first.arrays()
             visualize_sequence(target, prediction, schema["segment_names"], times=times,
+                               **first.head_arrays(),
                                sample_rate_hz=schema["sample_rate_hz"], up_axis=args.up_axis,
                                title=f"{first.directory.name}: pelvis-relative, yaw-normalized pose",
                                show=True)

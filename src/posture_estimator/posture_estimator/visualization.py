@@ -9,10 +9,12 @@ from typing import Any
 import numpy as np
 
 from .skeleton import skeleton_edges
+from .labels import BALANCE_CLASSES
 
 
 GT_COLOR = "#2563eb"
 PREDICTION_COLOR = "#f97316"
+BALANCE_COLORS = {"left": "#7c3aed", "right": "#be185d", "balanced": "#047857"}
 
 
 def _validate_sequences(
@@ -90,6 +92,8 @@ def visualize_sequence(
     title: str = "Mocap and IMU posture estimate",
     output: Path | None = None,
     show: bool = True,
+    balance_probabilities: np.ndarray | None = None,
+    energy: np.ndarray | None = None,
 ) -> tuple[Any, Any | None]:
     """Overlay blue GT and orange predictions in 3D/front/side/top views.
 
@@ -107,6 +111,18 @@ def visualize_sequence(
     target, prediction, times, interval = _validate_sequences(
         target, prediction, segment_names, times, sample_rate_hz
     )
+    if (balance_probabilities is None) != (energy is None):
+        raise ValueError("Supply both balance_probabilities and energy for the head overlay.")
+    if balance_probabilities is not None:
+        balance_probabilities = np.asarray(balance_probabilities, dtype=float)
+        energy = np.asarray(energy, dtype=float)
+        if (balance_probabilities.shape != (len(target), len(BALANCE_CLASSES))
+                or not np.isfinite(balance_probabilities).all()
+                or np.any(balance_probabilities < 0) or np.any(balance_probabilities > 1)
+                or not np.allclose(balance_probabilities.sum(axis=1), 1, atol=1e-5)
+                or energy.shape != (len(target),) or not np.isfinite(energy).all()
+                or np.any(energy < 0) or np.any(energy > 100)):
+            raise ValueError("Head overlay needs per-frame balance probabilities and energy in [0, 100].")
     if up_axis not in {"y", "z"}:
         raise ValueError("up_axis must be 'y' or 'z'.")
     edges = skeleton_edges(segment_names)
@@ -125,8 +141,17 @@ def visualize_sequence(
     figure = _make_figure(show)
     axes = figure.add_subplot(221, projection="3d")
     figure.subplots_adjust(left=0.07, right=0.96, bottom=0.18 if show else 0.10,
-                           top=0.85, hspace=0.42, wspace=0.22)
+                           top=0.79 if energy is not None else 0.85, hspace=0.42, wspace=0.22)
     heading = figure.suptitle(title, fontsize=14)
+    badges = []
+    if energy is not None:
+        for x in (0.30, 0.73):
+            badges.append(figure.text(
+                x, 0.88, "", ha="center", va="center", fontsize=16, fontweight="bold", color="white",
+                bbox={"boxstyle": "round,pad=0.6", "facecolor": "#334155", "edgecolor": "none"},
+            ))
+        figure.text(0.5, 0.835, "Window predictions; overlapping windows averaged",
+                    ha="center", fontsize=9, color="#64748b")
     axes.set_title("3D")
     points = np.concatenate((target.reshape(-1, 3), prediction.reshape(-1, 3)))
     lower, upper = points.min(axis=0), points.max(axis=0)
@@ -194,6 +219,15 @@ def visualize_sequence(
         gt_lines.set_segments(target[frame][edge_indices])
         predicted_lines.set_segments(prediction[frame][edge_indices])
         artists = [gt_points, predicted_points, gt_lines, predicted_lines, heading]
+        if badges:
+            probabilities = balance_probabilities[frame]
+            choice = int(probabilities.argmax())
+            label = BALANCE_CLASSES[choice]
+            badges[0].set_text(f"BALANCE: {label.upper()}  |  {probabilities[choice]:.0%}")
+            badges[0].get_bbox_patch().set_facecolor(BALANCE_COLORS[label])
+            badges[1].set_text(f"ENERGY: {energy[frame]:.1f} / 100")
+            badges[1].get_bbox_patch().set_facecolor("#b45309")
+            artists.extend(badges)
         for dimensions, gt_dots, pred_dots, gt_edges, pred_edges in projections:
             gt_xy = target[frame][:, dimensions]
             pred_xy = prediction[frame][:, dimensions]

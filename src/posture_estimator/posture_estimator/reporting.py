@@ -7,6 +7,7 @@ import re
 import numpy as np
 
 from .visualization import GT_COLOR, PREDICTION_COLOR, visualize_sequence
+from .labels import BALANCE_CLASSES
 
 
 def _figure(size):
@@ -158,6 +159,7 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
         "selection": "First distinct source bags in sorted test-file order; one directory/group per bag",
         "max_sequences": collector.max_sequences, "max_frames_per_sequence": collector.max_frames,
         "clip_aggregation": "Unique timestamps; predictions averaged across overlapping windows; clean GT",
+        "head_aggregation": "Window balance probabilities and energy averaged at each covered timestamp",
         "target_transform": schema["target_transform"],
         "all_test_per_segment_error": str(summary),
         "training_curves": str(training) if training else None,
@@ -165,6 +167,7 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
     }
     for number, clip in enumerate(collector.clips.values(), 1):
         target, prediction, times = clip.arrays()
+        heads = clip.head_arrays()
         label = Path(clip.source[0]).name if clip.source[0] else clip.directory.name
         print(f"Export visualization {number}/{len(collector.clips)}: {label}", flush=True)
         safe_label = re.sub(r"[^\w.-]+", "_", label)[:80] or "bag"
@@ -178,6 +181,8 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             segment_names=np.asarray(schema["segment_names"]),
             target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
             source_json=np.asarray(json.dumps(clip.metadata)),
+            **({"balance_probabilities": heads["balance_probabilities"],
+                "balance_classes": np.asarray(BALANCE_CLASSES), "pred_energy": heads["energy"]} if heads else {}),
         )
         files["preview"] = str(preview_path)
         if visualization_output is not None:
@@ -185,6 +190,7 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             destination = base if number == 1 else base.with_name(f"{base.stem}_{number:02d}{base.suffix}")
             figure, _ = visualize_sequence(
                 target, prediction, schema["segment_names"], times=times,
+                **heads,
                 sample_rate_hz=schema["sample_rate_hz"], up_axis=up_axis,
                 title=f"{label}: pelvis-relative, yaw-normalized pose", output=destination, show=False,
             )

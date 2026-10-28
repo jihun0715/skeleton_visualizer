@@ -19,6 +19,7 @@ class PreviewCollector:
         self.directory = dataset.paths[first_index].parent
         self.max_frames = max_frames
         self.frames = {}
+        self.head_frames = {}
         self.metadata = dataset.read_window(first_index)["metadata"] if metadata is None else metadata
         self.source = _source(self.metadata)
 
@@ -30,7 +31,7 @@ class PreviewCollector:
             if _source(metadata) == self.source:
                 self.add_window(prediction, target, time_ns)
 
-    def add_window(self, prediction, target, time_ns):
+    def add_window(self, prediction, target, time_ns, head_prediction=None):
         for stamp, predicted, actual in zip(time_ns, prediction, target):
             stamp = int(stamp)
             if stamp in self.frames:
@@ -41,6 +42,28 @@ class PreviewCollector:
                 stored[2] += 1
             elif len(self.frames) < self.max_frames:
                 self.frames[stamp] = [actual.copy(), predicted.astype(np.float64), 1]
+            if stamp in self.frames and head_prediction is not None:
+                probabilities = np.asarray(head_prediction["balance_probabilities"], dtype=np.float64)
+                energy = float(head_prediction["energy"])
+                if stamp in self.head_frames:
+                    stored = self.head_frames[stamp]
+                    stored[0] += probabilities
+                    stored[1] += energy
+                    stored[2] += 1
+                else:
+                    self.head_frames[stamp] = [probabilities.copy(), energy, 1]
+
+    def head_arrays(self):
+        """Window predictions averaged over the same timestamps as the pose clip."""
+        if not self.head_frames:
+            return {}
+        if self.head_frames.keys() != self.frames.keys():
+            raise ValueError("Preview head predictions are missing for some pose frames")
+        values = [self.head_frames[stamp] for stamp in sorted(self.frames)]
+        return {
+            "balance_probabilities": np.stack([p / count for p, _, count in values]),
+            "energy": np.asarray([e / count for _, e, count in values]),
+        }
 
     def arrays(self):
         if not self.frames:
@@ -68,8 +91,8 @@ class MultiPreviewCollector:
         self.max_sequences = max_sequences
         self.clips = {}
 
-    def update(self, indices, predictions, targets, timestamps):
-        for index, prediction, target, time_ns in zip(indices, predictions, targets, timestamps):
+    def update(self, indices, predictions, targets, timestamps, head_predictions=None):
+        for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
             directory = self.dataset.paths[index].parent
             metadata = self.dataset.read_window(index)["metadata"]
             bag = metadata.get("source_bag") or str(directory)
@@ -81,4 +104,6 @@ class MultiPreviewCollector:
                 clip = PreviewCollector(self.dataset, self.max_frames, index, metadata)
                 self.clips[key] = clip
             if directory == clip.directory and _source(metadata) == clip.source:
-                clip.add_window(prediction, target, time_ns)
+                heads = ({key: head_predictions[key][row] for key in ("balance_probabilities", "energy")}
+                         if head_predictions is not None else None)
+                clip.add_window(prediction, target, time_ns, heads)

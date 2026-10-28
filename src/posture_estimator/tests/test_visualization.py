@@ -66,9 +66,15 @@ class VisualizationTests(unittest.TestCase):
             output = Path(directory) / "overlay.gif"
             figure, animation = visualize_sequence(
                 self.target, self.prediction, self.names, output=output, show=False,
+                balance_probabilities=np.array([[0.8, 0.1, 0.1], [0.1, 0.2, 0.7]]),
+                energy=np.array([20.0, 75.5]),
             )
+            self.assertTrue(any("BALANCE: LEFT  |  80%" == text.get_text() for text in figure.texts))
+            self.assertTrue(any("ENERGY: 20.0 / 100" == text.get_text() for text in figure.texts))
             limits_before = figure.axes[0].get_w_lims()
             animation._func(1)
+            self.assertTrue(any("BALANCE: BALANCED  |  70%" == text.get_text() for text in figure.texts))
+            self.assertTrue(any("ENERGY: 75.5 / 100" == text.get_text() for text in figure.texts))
             self.assertEqual(figure.axes[0].get_w_lims(), limits_before)
             np.testing.assert_array_equal(np.array(figure.axes[1].lines[1].get_data()).T,
                                           self.prediction[1][:, (1, 2)])

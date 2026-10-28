@@ -400,6 +400,12 @@ GT 노이즈가 켜져 있을 수 있으므로 clean validation 곡선과 학습
 각 task의 평가 윈도우 수도 기록합니다. 각 head의 지표는 해당 GT가 있는 윈도우만 사용하며,
 해당 task의 GT가 하나도 없으면 지표는 `null`입니다. 윈도우가 겹쳐도 보조 지표는 윈도우별로 집계합니다.
 
+Overlay 영상과 인터랙티브 뷰어 상단에는 balance 예측 클래스/확률과 energy 예측 점수(0~100)를
+색상 박스로 표시합니다. LEFT는 보라, RIGHT는 분홍, BALANCED는 초록, energy는 주황입니다.
+윈도우 예측을 해당 프레임에 배정하고, 겹치는 구간은 balance 확률과 energy 점수를 평균합니다.
+이는 표시용 집계이며 평가 지표는 바꾸지 않습니다. `preview*.npz`에도 프레임별
+`balance_probabilities`, `balance_classes`, `pred_energy`를 저장합니다.
+
 여기서 MPJPE라는 키는 편의를 위한 이름이며 측정 대상은 **해부학적 관절 중심이 아닌
 mocap segment 원점**입니다. 스켈레톤 연결선 역시 이 원점 사이를 잇는 표시용 graph입니다.
 
