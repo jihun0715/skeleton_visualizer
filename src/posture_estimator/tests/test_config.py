@@ -144,6 +144,18 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, str(missing)):
             load_config(missing, "train")
 
+    def test_multihead_loss_and_training_only_energy_noise_options(self):
+        config = load_config(self.write({"train_dir": ["a"]}), "train")
+        self.assertEqual((config.pose_weight, config.balance_weight, config.energy_weight), (1.0, 0.01, 0.1))
+        self.assertTrue(config.energy_noise)
+        self.assertEqual(config.energy_noise_std, 10)
+        for key, value in (("pose_weight", 0), ("balance_weight", -1), ("energy_weight", float("nan")),
+                           ("energy_noise_std", -1), ("energy_noise", "true")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                load_config(self.write({"train_dir": ["a"], key: value}), "train")
+        with self.assertRaisesRegex(ValueError, "Unknown test config"):
+            load_config(self.write({"test_dir": ["a"], "checkpoint": "best.pt", "energy_noise": True}), "test")
+
     def test_cli_defaults_custom_config_and_removed_overrides(self):
         for mode in ("train", "test"):
             parser = config_parser(mode, "Test CLI")

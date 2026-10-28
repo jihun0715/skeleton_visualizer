@@ -39,7 +39,7 @@ def test_nonzero_root_index_is_exact_zero_and_nonroot_loss_trains_backbone():
                          hidden_size=6, num_layers=2, dropout=0.0)
     model = PoseEstimator(config)
     inputs = torch.randn(2, 5, 48)
-    prediction = model(inputs)
+    prediction = model(inputs)["pose"]
     assert prediction.shape == (2, 5, 4, 3)
     assert torch.count_nonzero(prediction[:, :, 2]) == 0
     assert model.forward_features(inputs).shape == (2, 5, 12)
@@ -150,7 +150,7 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert checkpoint["history"][0]["validation"]["noise_augmentation"]["imu_noise"] is False
     assert (run / "best.pt").is_file()
     with torch.no_grad():
-        prediction_before = model(torch.from_numpy(payload["x"])[None])
+        prediction_before = model(torch.from_numpy(payload["x"])[None])["pose"]
     assert torch.count_nonzero(prediction_before[:, :, 1]) == 0
 
     # Resume exercises safe checkpoint loading plus optimizer/RNG/history restoration.

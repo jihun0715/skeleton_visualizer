@@ -113,12 +113,17 @@ def plot_training_history(history, path, *, title="Training history"):
     """Plot only recorded epochs/splits; never invent a validation curve."""
     if not history:
         return None
-    figure = _figure((15, 4.5))
-    axes = figure.subplots(1, 3, squeeze=False)[0]
-    for axis, (key, label) in zip(axes, (
+    series = [
         ("loss_total", "Total loss"), ("mpjpe_mm", "Full-body MPJPE (mm)"),
         ("lower_body_mpjpe_mm", "Lower-body MPJPE (mm)"),
-    )):
+    ]
+    if any("loss_pose" in (entry.get("train") or {}) for entry in history):
+        series.extend((("loss_pose", "Pose loss"), ("balance_accuracy", "Balance accuracy (0–1)"),
+                       ("energy_mae", "Energy MAE (points)")))
+    rows = len(series) // 3
+    figure = _figure((15, 4.5 * rows))
+    axes = figure.subplots(rows, 3, squeeze=False).reshape(-1)
+    for axis, (key, label) in zip(axes, series):
         for split, color in (("train", GT_COLOR), ("validation", PREDICTION_COLOR)):
             epochs = [entry["epoch"] for entry in history]
             values = [(entry.get(split) or {}).get(key) for entry in history]
@@ -126,6 +131,8 @@ def plot_training_history(history, path, *, title="Training history"):
             if np.isfinite(values).any():
                 axis.plot(epochs, values, marker="o", markersize=3, color=color, label=split.capitalize())
         axis.set(xlabel="Epoch", ylabel=label, ylim=(0, None))
+        if key == "balance_accuracy":
+            axis.set_ylim(0, 1)
         axis.grid(alpha=0.2)
         if axis.lines:
             axis.legend()

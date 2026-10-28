@@ -4,6 +4,7 @@ import math
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
 class PoseLoss(nn.Module):
@@ -41,3 +42,44 @@ GT velocity; it does not penalize genuine fast motion as a zero-velocity prior.
             "position": position,
             "velocity": velocity,
         }
+
+
+class MultiTaskLoss(PoseLoss):
+    """Pose on all windows; auxiliary means use only their labelled subset.
+
+    Energy residuals are divided by 100 before MSE. An absent task never enters
+    the autograd graph, keeping that head's gradients None (also with AdamW).
+    """
+
+    def __init__(self, root_index, sample_rate_hz, velocity_weight=0.0, *,
+                 pose_weight=1.0, balance_weight=0.01, energy_weight=0.1):
+        super().__init__(root_index, sample_rate_hz, velocity_weight)
+        for name, value in (("pose_weight", pose_weight), ("balance_weight", balance_weight),
+                            ("energy_weight", energy_weight)):
+            if not math.isfinite(value) or value < 0 or (name == "pose_weight" and value == 0):
+                raise ValueError(f"Invalid {name}")
+            setattr(self, name, value)
+
+    def forward(self, outputs, target, balance_target, energy_target, energy_mask):
+        losses = super().forward(outputs["pose"], target)
+        batch_size = target.shape[0]
+        if (outputs["balance_logits"].shape != (batch_size, 3) or outputs["energy"].shape != (batch_size,)
+                or any(value.shape != (batch_size,) for value in (balance_target, energy_target, energy_mask))):
+            raise ValueError("Auxiliary outputs/targets must contain one prediction/label per window")
+        if balance_target.dtype != torch.long or energy_mask.dtype != torch.bool:
+            raise ValueError("Balance targets must be int64 and energy_mask must be bool")
+        if ((balance_target < -1) | (balance_target > 2)).any().item():
+            raise ValueError("Balance labels must be -1 (missing), 0, 1 or 2")
+        balance_mask = balance_target >= 0
+        balance = losses["total"].new_zeros(())
+        energy = losses["total"].new_zeros(())
+        if balance_mask.any().item():
+            balance = F.cross_entropy(outputs["balance_logits"][balance_mask], balance_target[balance_mask])
+        if energy_mask.any().item():
+            energy = ((outputs["energy"][energy_mask] - energy_target[energy_mask]) / 100.0).square().mean()
+        total = self.pose_weight * losses["total"]
+        if self.balance_weight and balance_mask.any().item():
+            total = total + self.balance_weight * balance
+        if self.energy_weight and energy_mask.any().item():
+            total = total + self.energy_weight * energy
+        return {**losses, "pose": losses["total"], "balance": balance, "energy": energy, "total": total}

@@ -7,8 +7,9 @@ from pathlib import Path
 import torch
 
 from .data import WindowDataset, discover_windows
-from .config import NOISE_DEFAULTS, config_parser, load_config
-from .losses import PoseLoss
+from .config import MULTITASK_DEFAULTS, NOISE_DEFAULTS, config_parser, load_config
+from .labels import TASK_SCHEMA
+from .losses import MultiTaskLoss
 from .model import ModelConfig, PoseEstimator
 from .noise import NoiseConfig
 from .runtime import (
@@ -45,9 +46,10 @@ def train(args):
         "learning_rate", "weight_decay", "velocity_weight", "grad_clip", "seed",
         "rotation_randomize", "rotation_max_degrees",
         *NOISE_DEFAULTS,
+        *MULTITASK_DEFAULTS,
     )}
     if checkpoint:
-        settings = {**NOISE_DEFAULTS, **checkpoint["train_config"]}
+        settings = {**NOISE_DEFAULTS, **MULTITASK_DEFAULTS, **checkpoint["train_config"]}
     noise_config = NoiseConfig.from_settings(settings)
     seed_everything(settings["seed"])
     config = ModelConfig(
@@ -57,10 +59,11 @@ def train(args):
     )
     model = restored_model if checkpoint else PoseEstimator(config)
     model.to(device)
-    criterion = PoseLoss(schema["root_index"], schema["sample_rate_hz"], settings["velocity_weight"])
+    criterion = MultiTaskLoss(schema["root_index"], schema["sample_rate_hz"], settings["velocity_weight"],
+                              **{key: settings[key] for key in ("pose_weight", "balance_weight", "energy_weight")})
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], weight_decay=settings["weight_decay"])
     start_epoch, history, best = 0, [], None
-    selection = "val_mpjpe_mm" if validation_data else "train_loss_total"
+    selection = "val_mpjpe_mm" if validation_data else "train_loss_pose"
     if checkpoint:
         if checkpoint.get("selection") != selection:
             raise ValueError("Resume must preserve whether validation is used, to keep best-checkpoint selection consistent")
@@ -90,15 +93,22 @@ def train(args):
         "val_dirs": [str(Path(p).resolve()) for p in (args.val_dir or [])],
         "epochs": args.epochs, "batch_size": args.batch_size, "device": str(device),
         "selection": selection, "resume": str(args.resume) if args.resume else None,
+        "task_schema": TASK_SCHEMA, "train_labels": training_data.label_summary,
+        "validation_labels": validation_data.label_summary if validation_data else None,
     })
     print(f"Device: {device} | train: {len(training_data)} windows | val: {len(val_paths)} windows")
     print(f"Input: {schema['window_frames']} x {schema['input_dim']} | target: {len(schema['segment_names'])} segment origins")
+    print(f"Path labels: {json.dumps(training_data.label_summary)}")
+    for task in ("balance", "energy"):
+        if training_data.label_summary[f"{task}_windows"] == 0:
+            print(f"No {task} labels in train_dir: this head receives no direct supervision.")
+    print(f"Energy label noise: {settings['energy_noise']} | std: {settings['energy_noise_std']} points | validation/test: off")
     print("Target frame: pelvis-centered, per-frame thigh yaw normalized (+X forward, +Y left, +Z up).")
     print(f"Mounting augmentation: {settings['rotation_randomize']} | max angle: {settings['rotation_max_degrees']} deg | validation: off")
     print(f"Gaussian noise: {noise_config.metadata(settings['seed'])} | validation: off | metrics: clean GT")
     print("Split paths are user-selected. Distinct NPZ filenames do not rule out overlapping time windows.")
     if not validation_data:
-        print("No validation set: best.pt is selected by training loss, not held-out accuracy.")
+        print("No validation set: best.pt is selected by training pose loss, not held-out accuracy.")
     generator = torch.Generator()
     train_loader = make_loader(training_data, batch_size=args.batch_size, workers=args.num_workers,
                                shuffle=True, device=device, generator=generator)
@@ -112,20 +122,22 @@ def train(args):
                                  rotation_randomize=settings["rotation_randomize"],
                                  rotation_max_degrees=settings["rotation_max_degrees"],
                                  rotation_seed=settings["seed"] + epoch,
-                                 noise_config=noise_config, noise_seed=settings["seed"] + epoch)
+                                 noise_config=noise_config, noise_seed=settings["seed"] + epoch,
+                                 energy_noise_std=settings["energy_noise_std"] if settings["energy_noise"] else 0.0)
         val_result = run_epoch(model, val_loader, criterion, device, description=f"Val {epoch}/{args.epochs}") if val_loader else None
-        current = val_result["mpjpe_mm"] if val_result else train_result["loss_total"]
+        current = val_result["mpjpe_mm"] if val_result else train_result["loss_pose"]
         improved = best is None or current < best
         if improved:
             best = current
         history.append({"epoch": epoch, "train": train_result, "validation": val_result})
         state = {
-            "format_version": 1, "epoch": epoch, "model_config": model.config.to_dict(),
+            "format_version": 2, "epoch": epoch, "model_config": model.config.to_dict(),
             "model_state": model.state_dict(), "optimizer_state": optimizer.state_dict(),
             "schema": schema, "train_config": settings, "best_metric": best,
             "selection": selection, "history": history, "rng_state": torch.get_rng_state(),
             "cuda_rng_states": torch.cuda.get_rng_state_all() if device.type == "cuda" else [],
             "torch_version": str(torch.__version__),
+            "task_schema": TASK_SCHEMA, "train_labels": training_data.label_summary,
         }
         save_checkpoint(output / "last.pt", state)
         if improved:
@@ -133,6 +145,10 @@ def train(args):
         write_json(output / "history.json", history)
         print(json.dumps({"epoch": epoch, "train_mpjpe_mm": train_result["mpjpe_mm"],
                           "val_mpjpe_mm": val_result["mpjpe_mm"] if val_result else None,
+                          "train_balance_accuracy": train_result["balance_accuracy"],
+                          "train_energy_mae": train_result["energy_mae"],
+                          "val_balance_accuracy": val_result["balance_accuracy"] if val_result else None,
+                          "val_energy_mae": val_result["energy_mae"] if val_result else None,
                           "best": best, "selection": selection}))
     from .reporting import plot_training_history
 

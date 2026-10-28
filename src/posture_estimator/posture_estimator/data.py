@@ -14,6 +14,7 @@ import torch
 from torch.utils.data import Dataset
 
 from .transforms import TARGET_TRANSFORM, normalize_pose_yaw
+from .labels import label_from_path, summarize_labels
 
 
 IMU_NAMES = ("LThigh", "RThigh", "LShank", "RShank")
@@ -221,6 +222,8 @@ class WindowDataset(Dataset):
         self.paths = [Path(path).expanduser().resolve() for path in paths]
         if not self.paths:
             raise ValueError("WindowDataset needs at least one NPZ window.")
+        self.labels = [label_from_path(path) for path in self.paths]
+        self.label_summary = summarize_labels(self.labels)
         _, self.schema = _load_window(self.paths[0])
         if expected_schema is not None:
             if not isinstance(expected_schema, dict):
@@ -238,9 +241,14 @@ class WindowDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict:
         window = self.read_window(index)
+        label = self.labels[index]
         return {
             "x": torch.from_numpy(window["x"]),
             "y": torch.from_numpy(window["y"]),
             "time_ns": torch.from_numpy(window["time_ns"]),
             "index": index,
+            "task": label.task,
+            "balance_target": torch.tensor(label.balance_target, dtype=torch.long),
+            "energy_target": torch.tensor(label.energy_target, dtype=torch.float32),
+            "energy_mask": torch.tensor(label.energy_mask, dtype=torch.bool),
         }

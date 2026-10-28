@@ -61,13 +61,15 @@ class TemporalBackbone(nn.Module):
 
 
 class PoseEstimator(nn.Module):
-    """Separate backbone and pose head; the pelvis is exactly zero by design."""
+    """Shared backbone, frame-wise pose and window-level balance/energy heads."""
 
     def __init__(self, config: ModelConfig):
         super().__init__()
         self.config = config
         self.backbone = TemporalBackbone(config)
         self.pose_head = nn.Linear(self.backbone.output_dim, (config.num_segments - 1) * 3)
+        self.balance_head = nn.Linear(self.backbone.output_dim, 3)
+        self.energy_head = nn.Linear(self.backbone.output_dim, 1)
         self.register_buffer(
             "nonroot_indices",
             torch.tensor([i for i in range(config.num_segments) if i != config.root_index]),
@@ -78,8 +80,13 @@ class PoseEstimator(nn.Module):
             raise ValueError(f"Expected [batch,time,{self.config.input_dim}], got {tuple(inputs.shape)}")
         return self.backbone(inputs)
 
-    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+    def forward(self, inputs: torch.Tensor) -> dict[str, torch.Tensor]:
         features = self.forward_features(inputs)
         nonroot = self.pose_head(features).reshape(*inputs.shape[:2], -1, 3)
         pose = nonroot.new_zeros((*inputs.shape[:2], self.config.num_segments, 3))
-        return pose.index_copy(2, self.nonroot_indices, nonroot)
+        pooled = features.mean(dim=1)
+        return {
+            "pose": pose.index_copy(2, self.nonroot_indices, nonroot),
+            "balance_logits": self.balance_head(pooled),
+            "energy": 100.0 * torch.sigmoid(self.energy_head(pooled).squeeze(-1)),
+        }

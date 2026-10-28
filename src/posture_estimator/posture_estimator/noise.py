@@ -114,3 +114,27 @@ def apply_window_noise(features: np.ndarray, pose: np.ndarray, config: NoiseConf
             offset = rng(2).normal(0.0, config.imu_lin_noise_std_mps2, size=(4, 3))
             noisy_features[:, :12] += (offset.reshape(1, 12) / acc_divisor).astype(features.dtype)
     return noisy_features, noisy_pose
+
+
+def apply_energy_label_noise(targets, mask, indices, *, std=10.0, seed=0):
+    """One independent Gaussian offset per labelled window, in 0–100 points.
+
+    Do not clip noisy targets: clipping would bias targets near 0/100 inward.
+    The inference output remains bounded by the model's sigmoid. Call only for
+    training; validation/test and metrics always retain the original labels.
+    """
+    targets, mask, indices = np.asarray(targets), np.asarray(mask), np.asarray(indices)
+    if targets.ndim != 1 or mask.shape != targets.shape or indices.shape != targets.shape:
+        raise ValueError("Energy targets, mask and indices must be matching 1D arrays")
+    if mask.dtype != np.bool_ or targets.dtype.kind != "f" or indices.dtype.kind not in "iu":
+        raise ValueError("Energy noise expects floating targets, boolean mask and integer indices")
+    if not math.isfinite(std) or std < 0 or type(seed) is not int or seed < 0 or np.any(indices < 0):
+        raise ValueError("Energy noise std/seed/indices must be finite and nonnegative")
+    if not np.isfinite(targets[mask]).all() or np.any((targets[mask] < 0) | (targets[mask] > 100)):
+        raise ValueError("Clean energy labels must be finite values in [0, 100]")
+    noisy = targets.copy()
+    if std:
+        for row in np.flatnonzero(mask):
+            rng = np.random.default_rng([seed, int(indices[row]), 0x454E4552])
+            noisy[row] += rng.normal(0.0, std)
+    return noisy

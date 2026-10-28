@@ -3,7 +3,8 @@
 양측 허벅지·정강이의 IMU 4개로 **Pelvis 기준, yaw가 정규화된 mocap segment 원점 XYZ**를 예측합니다.
 `dataset_forming`이 만든 NPZ를 읽어 학습 시 전처리하며 원본 파일은 수정하지 않습니다.
 ROS, SMPL, 외부 모델 가중치가 필요하지 않습니다.
-현재 데이터에 score/action label이 없으므로 posture 회귀만 학습합니다.
+공유 backbone에 `pose_head`, `balance_head`, `energy_head`를 연결합니다. Pose는 프레임별,
+balance와 energy는 윈도우별로 예측합니다. 보조 라벨은 데이터 경로에서 읽습니다.
 
 ## Docker에서 시작
 
@@ -76,6 +77,11 @@ cd /path/to/soccer_ws
   "mocap_noise_std_mm": 1.0,
   "imu_lin_noise_std_mps2": 0.01,
   "imu_rot_noise_std_degrees": 0.1,
+  "pose_weight": 1.0,
+  "balance_weight": 0.01,
+  "energy_weight": 0.1,
+  "energy_noise": true,
+  "energy_noise_std": 10.0,
   "resume": null
 }
 ```
@@ -94,15 +100,45 @@ python -m posture_estimator.train
 
 `val_dir`는 선택 사항입니다. 예를 들어 `["/dataset/Soccer_Mocap/validation_trial"]`로
 지정하면 validation MPJPE가 가장 낮은 모델을 `best.pt`로 저장합니다. 빈 배열 `[]`이면
-training loss가 가장 낮은 모델을 저장하며, 이때는 검증 성능에 따른 선택이 아닙니다.
+training **pose loss**가 가장 낮은 모델을 저장하며, 이때는 검증 성능에 따른 선택이 아닙니다.
 임의의 NPZ 단위 random split은 수행하지 않습니다.
 
 기본 인접 윈도우는 98% 겹칩니다. 사용자 지정 경로끼리 시간 윈도우가 겹치지 않도록
 분리해야 합니다. 완전히 같은 NPZ 파일이 train/validation에 동시에 지정되면 거부하지만,
 다른 파일명으로 저장된 동일 원본·겹치는 시간까지 자동 탐지하는 것은 아닙니다.
-폴더명 `70`, `100`을 피험자 ID나 score로 해석하지 않습니다.
+Bag 바로 위 폴더의 `70`, `100`은 이제 **energy 라벨**로 해석합니다.
 
-학습·검증 batch 진행률은 tqdm에 표시하며 현재 loss와 segment 위치 오차(mm)를 보여줍니다.
+학습·검증 batch 진행률은 tqdm에 표시하며 pose loss·위치 오차(mm), 라벨이 있는 경우
+balance accuracy·energy MAE를 보여줍니다.
+
+### 경로에서 보조 라벨 읽기
+
+| NPZ 경로 예시 | 학습 대상 |
+|---|---|
+| `jogging_standby/left/rosbag2_.../*.npz` | pose + balance=`left` (0) |
+| `walk_standby/right/rosbag2_.../*.npz` | pose + balance=`right` (1) |
+| `walk_standby/balanced/rosbag2_.../*.npz` | pose + balance=`balanced` (2) |
+| `accel-decel/10/rosbag2_.../*.npz` | pose + energy=10 |
+| `jump/100/rosbag2_.../*.npz` | pose + energy=100 |
+| `261026_test/rosbag2_.../*.npz` | pose만; 추론에서는 세 head 모두 출력 |
+
+`train_dir`에 여러 동작의 상위 경로를 함께 지정해도 됩니다. 한 batch 안에서 두 종류의
+데이터가 섞여도 샘플별 mask로 loss를 계산합니다. 같은 bag의 모든 윈도우는 같은 라벨입니다.
+분류 순서는 항상 `[left, right, balanced]`이며 checkpoint와 예측 파일에도 저장합니다.
+`0`은 유효한 energy 라벨이고, 라벨 없음과 구별됩니다. 숫자 라벨은 0~100 범위여야 합니다.
+
+현재 NPZ 경로만 사용하며 metadata에 남아 있는 예전 원본 경로는 라벨로 쓰지 않습니다.
+`rosbag2_...`/`rosbag_...` 폴더 바로 위를 읽고, 일반 bag 이름은 `<label>/<bag>/*.npz`,
+bag 폴더가 없는 경우 `<label>/*.npz`도 지원합니다. 파일명이나 먼 상위 폴더의 숫자를
+임의로 라벨로 사용하지 않습니다. 인식되지 않는 라벨은 pose 학습만 진행하며,
+시작 로그·`config.json`에서 task별 개수, 클래스별 개수, energy 값 목록을 확인할 수 있습니다.
+
+Energy GT에는 **학습 시에만** 윈도우마다 `N(0, 10²)` 노이즈를 넣습니다.
+`energy_noise`와 `energy_noise_std`로 조절하며, epoch마다 다시 샘플링합니다.
+Seed와 윈도우 index로 결정하므로 batch 크기·shuffle·worker 수가 바뀌어도 같은 epoch의 노이즈는 같습니다.
+0/100 근처의 GT 평균이 안쪽으로 치우치는 것을 피하려고 **노이즈 GT는 clipping하지 않습니다**.
+모델의 energy 출력은 sigmoid로 0~100에 제한합니다. 학습 지표·validation·test의 energy GT는
+항상 원래 라벨이고, energy 노이즈 옵션은 `train.json`에만 있습니다.
 
 | 설정 키 | 기본값 |
 |---|---|
@@ -114,6 +150,11 @@ training loss가 가장 낮은 모델을 저장하며, 이때는 검증 성능�
 | `weight_decay` | 0 |
 | `grad_clip` | 1.0; 0이면 비활성화 |
 | `velocity_weight` | 0; 필요하면 작은 값으로 추가 실험 |
+| `pose_weight` | 1.0; 0보다 커야 함 |
+| `balance_weight` | 0.01; 분류 CE 가중치, 0이면 해당 loss 비활성화 |
+| `energy_weight` | 0.1; 100으로 정규화한 energy MSE 가중치 |
+| `energy_noise` | true; 학습용 energy GT 노이즈 |
+| `energy_noise_std` | 10.0; energy 점수 단위의 표준편차 |
 | `seed` | 42 |
 | `rotation_randomize` | true; 학습 입력의 센서별 부착 회전 증강 |
 | `rotation_max_degrees` | 20.0; 회전각의 상한, 0~180도 |
@@ -131,11 +172,11 @@ GPU 메모리가 부족하면 `batch_size`를 줄이세요. 데이터 로더 문
 
 ```text
 runs/baseline/
-├── best.pt          # validation MPJPE 또는 training loss 기준 최적 모델
+├── best.pt          # validation MPJPE 또는 training pose loss 기준 최적 모델
 ├── last.pt          # 마지막 완료 epoch; optimizer와 RNG 포함
 ├── config.json      # 실행 기록: 모델, 학습, 센서·segment 순서, 좌표계/정규화 설정
 ├── history.json     # epoch별 train/validation loss 및 지표
-├── training_curves.png # 학습 완료 시 전체 epoch의 loss·전체/하체 MPJPE 그래프
+├── training_curves.png # loss·전체/하체 MPJPE·balance accuracy·energy MAE 그래프
 ├── train_files.txt  # 사용한 정확한 파일 목록
 └── val_files.txt
 ```
@@ -144,6 +185,10 @@ runs/baseline/
 다릅니다. 기존 결과를 실수로 덮어쓰지 않도록 새 학습에는 빈 `output` 경로가 필요합니다.
 학습을 재개하려면 `config/train.json`의 다음 항목을 바꾼 뒤 같은 명령을 실행하세요.
 `epochs`는 추가 횟수가 아니라 최종 누적 epoch 수입니다.
+
+현재 checkpoint는 세 head와 라벨 정의를 포함하는 **format_version 2**입니다.
+이전 pose-only checkpoint(version 1)는 resume/test에 직접 사용하지 않습니다.
+멀티헤드는 `resume: null`과 새 빈 `output` 경로로 학습하세요. 기존 파일은 변경하지 않습니다.
 
 ```json
 {
@@ -323,9 +368,15 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
 - `metrics.json`: 전체·하체 평균 segment 위치 오차 `mpjpe_mm`, `lower_body_mpjpe_mm`,
   좌표별 RMSE, segment별 오차, 평가 개수, 스키마. Pelvis는 전체·하체 평균에서 제외합니다.
 - `test_files.txt`: 사용한 테스트 파일 목록.
+- `head_predictions.csv`: `save_predictions`와 무관하게 모든 테스트 윈도우의 balance 분류·세 클래스
+  확률과 energy 예측을 저장합니다. 원본 파일·시간 범위·task·존재하는 GT도 함께 기록합니다.
+  GT가 없는 head도 예측은 출력하며, 그 head의 GT 칸은 비워 둡니다.
 - `predictions/*.npz`: `"save_predictions": true` 설정 시 `pred_pose`, `target_pose`, `time_ns`,
   `segment_names`, `source_file`, `target_transform_json`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
   `mocap_noise: true`이면 `noisy_target_pose`도 포함합니다.
+  또한 `balance_logits`, `balance_probabilities`, `pred_balance`, `pred_energy`, `balance_classes`,
+  `balance_target`(-1이면 없음), `energy_target`, `energy_mask`를 저장합니다.
+  Energy GT는 `energy_mask=true`인 경우에만 유효합니다.
 - `preview.npz`, `preview_02.npz`, …: bag별 timestamp 중복을 합친 pose, 상대 시간 `time`,
   원본 `time_ns`, `target_transform_json`, 원본 metadata `source_json`.
 - `visualizations/01_<bag명>/` 등의 bag별 폴더:
@@ -334,7 +385,7 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
   - `foot_xyz.png`: 좌우 발의 XYZ GT/예측 궤적(m). 골반 상대·yaw 정규화 좌표이며 세계 좌표의 이동 경로는 아닙니다.
 - `visualizations/per_segment_error_all_test.png`: 모든 테스트 윈도우의 segment별 오차.
 - `visualizations/training_curves.png`: 평가한 checkpoint에 저장된 epoch까지의 train/validation
-  loss·전체/하체 MPJPE. Validation 기록이 없으면 train만 표시합니다. 전체 학습 이력은 train의
+  loss·전체/하체 MPJPE·balance accuracy·energy MAE. Validation 기록이 없으면 train만 표시합니다. 전체 학습 이력은 train의
   `output/training_curves.png`에서 확인합니다.
 - `visualizations/manifest.json`: 선택된 bag·group·원본 디렉터리, 프레임 수, 시간 범위, 생성 파일 경로.
 
@@ -343,6 +394,11 @@ Bag별 그래프는 중복 timestamp를 합치고 예측을 평균한 **짧은 c
 전체 테스트 윈도우를 중복 포함 집계한 `metrics.json` 및 전체 테스트 막대그래프와 수치가 다를 수 있습니다.
 GT는 항상 노이즈 주입 전의 정규화 GT입니다. 학습 곡선에서는 train의 augmentation/dropout 및
 GT 노이즈가 켜져 있을 수 있으므로 clean validation 곡선과 학습 조건이 다릅니다.
+
+`metrics.json`에는 `balance_accuracy`(0~1), `balance_balanced_accuracy`(GT가 있는 클래스별 recall의 평균),
+3×3 confusion matrix(행=GT, 열=예측), `energy_mae`/`energy_rmse`(0~100 점수 단위),
+각 task의 평가 윈도우 수도 기록합니다. 각 head의 지표는 해당 GT가 있는 윈도우만 사용하며,
+해당 task의 GT가 하나도 없으면 지표는 `null`입니다. 윈도우가 겹쳐도 보조 지표는 윈도우별로 집계합니다.
 
 여기서 MPJPE라는 키는 편의를 위한 이름이며 측정 대상은 **해부학적 관절 중심이 아닌
 mocap segment 원점**입니다. 스켈레톤 연결선 역시 이 원점 사이를 잇는 표시용 graph입니다.
@@ -354,12 +410,15 @@ x [B,T,48]
   → Linear(48,512) + ReLU + Dropout
   → 2-layer BiLSTM (hidden=512 each direction)
   → shared features [B,T,1024]
-  → pose Linear head
-  → pelvis-relative, yaw-normalized XYZ [B,T,J,3]
+      ├─ pose Linear head → pelvis-relative, yaw-normalized XYZ [B,T,J,3]
+      └─ mean over time → [B,1024]
+          ├─ balance Linear head → logits [B,3] → softmax / argmax
+          └─ energy Linear head → 100 × sigmoid → score [B]
 ```
 
-`model.py`의 `backbone`, `pose_head`, `forward_features()`를 분리했습니다. 나중에 score 정답이
-추가되면 shared features에 별도 head를 연결할 수 있습니다. 현재 score나 action scaling은 없습니다.
+`model.py`의 `backbone`, `pose_head`, `balance_head`, `energy_head`를 분리했습니다.
+모든 head가 한 번의 forward에서 동시에 출력되며, 경로 라벨은 **loss mask로만** 쓰입니다.
+라벨이나 동작명을 네트워크 입력으로 주거나 action별로 energy를 추가 scaling하지 않습니다.
 Pelvis를 제외한 J−1개의 XYZ를 예측하고 Pelvis 위치에는 정확한 0을 삽입합니다.
 
 기본 loss는 Pelvis를 제외한 좌표의 MSE입니다.
@@ -368,8 +427,30 @@ Pelvis를 제외한 J−1개의 XYZ를 예측하고 Pelvis 위치에는 정확�
 L_position = mean((pred_xyz - gt_xyz)^2)                       # m²
 L_velocity = mean(((pred[t]-pred[t-1]) / dt
                  - (gt[t]-gt[t-1]) / dt)^2)                    # (m/s)²
-L = L_position + velocity_weight * L_velocity
+L_pose = L_position + velocity_weight * L_velocity
+L_balance = CE(balance_logits[balance_mask], balance_GT[balance_mask])
+L_energy = mean(((energy_pred[energy_mask] - energy_GT_noisy[energy_mask]) / 100)^2)
+L = pose_weight * L_pose + balance_weight * L_balance + energy_weight * L_energy
 dt = 1 / sample_rate_hz
+```
+
+Pose는 전체 batch, 보조 loss는 해당 라벨이 있는 샘플만 평균합니다. 라벨이 없는 head는
+그 batch의 gradient가 `None`이므로 AdamW의 momentum/weight decay로도 갱신되지 않습니다.
+두 보조 loss를 각각 작은 초기 가중치로 시작하도록 설정했습니다. Pose와 보조 task의 실제 성능을
+확인하며 조절하세요. `best.pt` 선택은 계속 pose 성능을 우선합니다.
+Epoch 로그의 `loss_pose`/`loss_balance`/`loss_energy`는 각 task에 해당하는 모든 샘플의 평균이고,
+`loss_total`은 이 평균들의 가중합입니다. 해당 보조 라벨이 없으면 그 loss는 `null`입니다.
+
+추론 코드에서 반환값은 다음처럼 사용합니다. `inputs`는 전처리된 `[B,T,48]` IMU tensor입니다.
+
+```python
+model.eval()
+with torch.inference_mode():
+    outputs = model(inputs)
+    pose = outputs["pose"]                       # [B,T,J,3]
+    balance_prob = outputs["balance_logits"].softmax(dim=-1)  # [B,3]
+    balance_class = balance_prob.argmax(dim=-1)   # 0=left, 1=right, 2=balanced
+    energy = outputs["energy"]                   # [B], 0~100
 ```
 
 `velocity_weight=0`이 기본입니다. 양수로 설정하면 yaw 정규화 좌표에서의 GT 변화율까지 맞춥니다.

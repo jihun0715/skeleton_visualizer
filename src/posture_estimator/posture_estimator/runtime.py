@@ -12,8 +12,11 @@ from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 from .metrics import PoseMetrics
+from .task_metrics import TaskMetrics
+from .labels import TASK_SCHEMA
+from .losses import MultiTaskLoss
 from .model import ModelConfig, PoseEstimator
-from .noise import NoiseConfig, apply_window_noise
+from .noise import NoiseConfig, apply_energy_label_noise, apply_window_noise
 from .transforms import TARGET_TRANSFORM, randomize_imu_rotations
 
 
@@ -55,13 +58,18 @@ def make_loader(dataset, *, batch_size: int, workers: int, shuffle: bool,
 
 def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0,
               description="Test", callback=None, rotation_randomize=False,
-              rotation_max_degrees=20.0, rotation_seed=0, noise_config=None, noise_seed=0):
+              rotation_max_degrees=20.0, rotation_seed=0, noise_config=None, noise_seed=0,
+              energy_noise_std=0.0):
     training = optimizer is not None
     model.train(training)
     metrics = PoseMetrics(loader.dataset.schema["segment_names"], loader.dataset.schema["root_index"])
+    multitask = isinstance(criterion, MultiTaskLoss)
+    task_metrics = TaskMetrics() if multitask else None
     noise_config = noise_config if noise_config is not None else NoiseConfig()
     noisy_metrics = PoseMetrics(metrics.names, metrics.root_index) if noise_config.mocap_noise else None
     totals = {"total": 0.0, "position": 0.0, "velocity": 0.0}
+    auxiliary_totals = {"balance": 0.0, "energy": 0.0}
+    auxiliary_counts = {"balance": 0, "energy": 0}
     count = 0
     with torch.set_grad_enabled(training):
         progress = tqdm(loader, desc=description, unit="batch", dynamic_ncols=True)
@@ -96,8 +104,24 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
             supervision = loss_target.to(device, non_blocking=True) if noise_config.mocap_noise else target
             if training:
                 optimizer.zero_grad(set_to_none=True)
-            prediction = model(inputs)
-            losses = criterion(prediction, supervision)
+            outputs = model(inputs)
+            prediction = outputs["pose"] if isinstance(outputs, dict) else outputs
+            if multitask:
+                if not isinstance(outputs, dict):
+                    raise ValueError("MultiTaskLoss requires pose, balance_logits and energy model outputs")
+                if any(not torch.isfinite(value).all().item() for value in outputs.values()):
+                    raise ValueError("Non-finite model output")
+                clean_energy = batch["energy_target"]
+                energy_supervision = clean_energy
+                if training and energy_noise_std > 0:
+                    energy_supervision = torch.from_numpy(apply_energy_label_noise(
+                        clean_energy.numpy(), batch["energy_mask"].numpy(), batch["index"].numpy(),
+                        std=energy_noise_std, seed=noise_seed,
+                    ))
+                losses = criterion(outputs, supervision, batch["balance_target"].to(device),
+                                   energy_supervision.to(device), batch["energy_mask"].to(device))
+            else:
+                losses = criterion(prediction, supervision)
             if not torch.isfinite(losses["total"]).item():
                 raise ValueError("Non-finite loss; check input values and learning rate")
             if training:
@@ -108,19 +132,54 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
             size = inputs.shape[0]
             count += size
             for key in totals:
-                totals[key] += losses[key].detach().item() * size
+                value = losses["pose"] if multitask and key == "total" else losses[key]
+                totals[key] += value.detach().item() * size
+            if multitask:
+                for key, selected in (("balance", batch["balance_target"] >= 0), ("energy", batch["energy_mask"])):
+                    labelled = int(selected.sum().item())
+                    auxiliary_counts[key] += labelled
+                    auxiliary_totals[key] += losses[key].detach().item() * labelled
+                task_metrics.update(outputs["balance_logits"].detach().cpu().numpy(),
+                                    outputs["energy"].detach().cpu().numpy(), batch["balance_target"].numpy(),
+                                    clean_energy.numpy(), batch["energy_mask"].numpy())
             metrics.update(prediction, target)
             if noisy_metrics is not None:
                 noisy_metrics.update(prediction, supervision)
-            progress.set_postfix(loss=f"{totals['total'] / count:.6f}",
-                                 mm=f"{metrics.compute()['mpjpe_mm']:.1f}")
+            postfix = {"pose_loss": f"{totals['total'] / count:.6f}",
+                       "mm": f"{metrics.compute()['mpjpe_mm']:.1f}"}
+            if multitask:
+                task_result = task_metrics.compute()
+                if task_result["balance_accuracy"] is not None:
+                    postfix["balance_acc"] = f"{task_result['balance_accuracy']:.3f}"
+                if task_result["energy_mae"] is not None:
+                    postfix["energy_mae"] = f"{task_result['energy_mae']:.2f}"
+            progress.set_postfix(**postfix)
             if callback is not None:
                 # Preserve clean GT for timestamp merging and visual comparison.
                 # Expose the actual loss target separately for optional export.
                 callback_batch = {**batch, "noisy_target": loss_target} if noise_config.mocap_noise else batch
+                if multitask:
+                    callback_batch = {**callback_batch, "energy_loss_target": energy_supervision,
+                                      "head_predictions": {
+                                          "balance_logits": outputs["balance_logits"].detach().cpu().numpy(),
+                                          "balance_probabilities": outputs["balance_logits"].detach().softmax(-1).cpu().numpy(),
+                                          "energy": outputs["energy"].detach().cpu().numpy(),
+                                      }}
                 callback(callback_batch, prediction.detach().cpu().numpy())
     result = metrics.compute()
     result.update({f"loss_{key}": value / count for key, value in totals.items()})
+    if multitask:
+        result["loss_pose"] = result["loss_total"]
+        result["loss_total"] *= criterion.pose_weight
+        for key in auxiliary_totals:
+            value = auxiliary_totals[key] / auxiliary_counts[key] if auxiliary_counts[key] else None
+            result[f"loss_{key}"] = value
+            result["loss_total"] += getattr(criterion, f"{key}_weight") * (value or 0.0)
+        result.update(task_metrics.compute())
+        result["energy_label_noise"] = {"enabled": training and energy_noise_std > 0,
+                                        "std": energy_noise_std if training else 0.0,
+                                        "seed": noise_seed if training and energy_noise_std > 0 else None,
+                                        "clipped": False, "metrics_target": "clean energy labels"}
     result["target_transform"] = loader.dataset.schema["target_transform"]
     result["rotation_augmentation"] = {
         "rotation_randomize": rotation_randomize,
@@ -171,7 +230,10 @@ def load_checkpoint(path: Path):
     required = {"format_version", "model_config", "model_state", "schema", "train_config", "epoch"}
     if not isinstance(checkpoint, dict) or required - checkpoint.keys():
         raise ValueError("Not a posture_estimator checkpoint")
-    if checkpoint["format_version"] != 1:
+    if checkpoint["format_version"] == 1:
+        raise ValueError("This is a pose-only checkpoint. Multi-head models need a new training run "
+                         "with resume=null and an empty output directory.")
+    if checkpoint["format_version"] != 2:
         raise ValueError("Unsupported checkpoint format version")
     if checkpoint["schema"].get("target_transform") != TARGET_TRANSFORM:
         raise ValueError(
@@ -179,6 +241,8 @@ def load_checkpoint(path: Path):
             "Old world-axis checkpoints cannot be resumed or evaluated as yaw-normalized models; "
             "start a new training run with resume=null and an empty output directory."
         )
+    if checkpoint.get("task_schema") != TASK_SCHEMA:
+        raise ValueError("Checkpoint balance class order/energy definition does not match this model")
     model = PoseEstimator(ModelConfig(**checkpoint["model_config"]))
     model.load_state_dict(checkpoint["model_state"], strict=True)
     return checkpoint, model

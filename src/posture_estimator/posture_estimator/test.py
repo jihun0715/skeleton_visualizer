@@ -1,13 +1,15 @@
 """Evaluate specified NPZ paths and optionally overlay GT/predicted skeletons."""
 
 import json
+import csv
 from pathlib import Path
 
 import numpy as np
 
 from .data import WindowDataset, discover_windows
 from .config import config_parser, load_config
-from .losses import PoseLoss
+from .labels import BALANCE_CLASSES
+from .losses import MultiTaskLoss
 from .noise import NoiseConfig
 from .preview import MultiPreviewCollector
 from .runtime import load_checkpoint, make_loader, resolve_device, run_epoch, write_json
@@ -27,8 +29,10 @@ def evaluate(args):
                          shuffle=False, device=device)
     model.to(device)
     schema = dataset.schema
-    criterion = PoseLoss(schema["root_index"], schema["sample_rate_hz"],
-                         checkpoint["train_config"]["velocity_weight"])
+    criterion = MultiTaskLoss(schema["root_index"], schema["sample_rate_hz"],
+                             checkpoint["train_config"]["velocity_weight"],
+                             **{key: checkpoint["train_config"][key]
+                                for key in ("pose_weight", "balance_weight", "energy_weight")})
     output = args.output.expanduser().resolve()
     if output.exists() and any(output.iterdir()):
         raise ValueError(f"Output directory is not empty: {output}. Change output in the test config.")
@@ -43,6 +47,19 @@ def evaluate(args):
         indices = batch["index"].tolist()
         targets = batch["y"].numpy()
         timestamps = batch["time_ns"].numpy()
+        heads = batch["head_predictions"]
+        for row, index in enumerate(indices):
+            label = dataset.labels[index]
+            probabilities = heads["balance_probabilities"][row]
+            head_writer.writerow({
+                "source_file": str(dataset.paths[index]), "task": label.task,
+                "start_ns": int(timestamps[row, 0]), "last_ns": int(timestamps[row, -1]),
+                "balance_gt": BALANCE_CLASSES[label.balance_target] if label.balance_target >= 0 else "",
+                "balance_prediction": BALANCE_CLASSES[int(probabilities.argmax())],
+                **{f"balance_p_{name}": float(probabilities[i]) for i, name in enumerate(BALANCE_CLASSES)},
+                "energy_gt": label.energy_target if label.energy_mask else "",
+                "energy_prediction": float(heads["energy"][row]),
+            })
         if preview:
             preview.update(indices, predictions, targets, timestamps)
         if args.save_predictions:
@@ -54,18 +71,34 @@ def evaluate(args):
                     pred_pose=prediction, target_pose=target, time_ns=time_ns,
                     segment_names=np.asarray(schema["segment_names"]), source_file=np.asarray(str(source)),
                     target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
+                    balance_logits=heads["balance_logits"][row],
+                    balance_probabilities=heads["balance_probabilities"][row],
+                    pred_balance=np.asarray(BALANCE_CLASSES[int(heads["balance_probabilities"][row].argmax())]),
+                    pred_energy=heads["energy"][row], balance_classes=np.asarray(BALANCE_CLASSES),
+                    balance_target=batch["balance_target"][row].numpy(),
+                    energy_target=batch["energy_target"][row].numpy(),
+                    energy_mask=batch["energy_mask"][row].numpy(),
                     **extra,
                 )
 
-    result = run_epoch(model, loader, criterion, device, callback=on_batch, description="Test",
-                       rotation_randomize=args.rotation_randomize,
-                       rotation_max_degrees=args.rotation_max_degrees, rotation_seed=args.seed,
-                       noise_config=NoiseConfig.from_settings(vars(args)), noise_seed=args.seed)
+    with (output / "head_predictions.csv").open("w", newline="", encoding="utf-8") as handle:
+        head_writer = csv.DictWriter(handle, fieldnames=[
+            "source_file", "task", "start_ns", "last_ns", "balance_gt", "balance_prediction",
+            *[f"balance_p_{name}" for name in BALANCE_CLASSES], "energy_gt", "energy_prediction",
+        ])
+        head_writer.writeheader()
+        result = run_epoch(model, loader, criterion, device, callback=on_batch, description="Test",
+                           rotation_randomize=args.rotation_randomize,
+                           rotation_max_degrees=args.rotation_max_degrees, rotation_seed=args.seed,
+                           noise_config=NoiseConfig.from_settings(vars(args)), noise_seed=args.seed)
     result.update({"checkpoint": str(args.checkpoint.resolve()), "epoch": checkpoint["epoch"],
                    "test_dirs": [str(Path(p).resolve()) for p in args.test_dir],
-                   "schema": schema, "model_config": checkpoint["model_config"]})
+                   "schema": schema, "model_config": checkpoint["model_config"],
+                   "task_schema": checkpoint["task_schema"], "test_labels": dataset.label_summary,
+                   "train_labels": checkpoint.get("train_labels")})
     write_json(output / "metrics.json", result)
-    print(json.dumps({key: result[key] for key in ("mpjpe_mm", "lower_body_mpjpe_mm", "coordinate_rmse_mm", "windows")}, indent=2))
+    print(json.dumps({key: result[key] for key in ("mpjpe_mm", "lower_body_mpjpe_mm", "coordinate_rmse_mm", "windows",
+                                                  "balance_accuracy", "balance_windows", "energy_mae", "energy_windows")}, indent=2))
     print(f"Metrics: {output / 'metrics.json'}")
     if preview:
         from .reporting import export_visualizations

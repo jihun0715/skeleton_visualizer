@@ -15,8 +15,17 @@ NOISE_DEFAULTS = {
     "imu_rot_noise_std_degrees": 0.1,
 }
 
+MULTITASK_DEFAULTS = {
+    "pose_weight": 1.0,
+    "balance_weight": 0.01,
+    "energy_weight": 0.1,
+    "energy_noise": True,
+    "energy_noise_std": 10.0,
+}
+
 TRAIN_DEFAULTS = {
     **NOISE_DEFAULTS,
+    **MULTITASK_DEFAULTS,
     "val_dir": [],
     "output": "runs/posture",
     "epochs": 100,
@@ -130,19 +139,20 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
             raise ValueError(f"{key} must be an integer >= {minimum}")
     for key in ("learning_rate", "weight_decay", "dropout", "velocity_weight", "grad_clip",
                 "rotation_max_degrees", "mocap_noise_std_mm", "imu_lin_noise_std_mps2",
-                "imu_rot_noise_std_degrees"):
+                "imu_rot_noise_std_degrees", "pose_weight", "balance_weight", "energy_weight",
+                "energy_noise_std"):
         if key not in settings:
             continue
         value = settings[key]
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"{key} must be a finite nonnegative number")
-        if key == "learning_rate" and value == 0:
-            raise ValueError("learning_rate must be positive")
+        if key in ("learning_rate", "pose_weight") and value == 0:
+            raise ValueError(f"{key} must be positive")
         if key == "dropout" and value >= 1:
             raise ValueError("dropout must be in [0, 1)")
         if key == "rotation_max_degrees" and value > 180:
             raise ValueError("rotation_max_degrees must be in [0, 180]")
-    for key in ("save_predictions", "visualize", "rotation_randomize", "mocap_noise", "imu_noise"):
+    for key in ("save_predictions", "visualize", "rotation_randomize", "mocap_noise", "imu_noise", "energy_noise"):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key} must be true or false")
     device = settings["device"]
