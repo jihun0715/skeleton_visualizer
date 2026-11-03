@@ -15,16 +15,20 @@ usage() {
 Usage: scripts/convert_bags_to_humble.sh [--dry-run] [BAG_OR_ROOT_DIR]
        scripts/convert_bags_to_humble.sh --install
 
-Jazzy rosbag2 데이터를 Humble용 sqlite3 / metadata version 8로 복사합니다.
+Jazzy rosbag2 데이터를 Humble용 sqlite3 / metadata version 8로 변환합니다.
+검증에 성공하면 원본 bag 디렉터리를 자동 삭제합니다.
 단일 bag 또는 상위 디렉터리를 지정하면 하위 metadata.yaml을 모두 찾습니다.
 기본 경로: ~/Documents/soccer_proj/Soccer_Mocap
 
   --install    전용 venv에 rosbags를 설치/업데이트하고 종료 (변환 안 함)
-  --dry-run    설치나 변환 없이 대상 경로만 출력
+  --dry-run    설치/변환/삭제 없이 예정 경로만 출력
   -h, --help   도움말
 
 출력: 원본 bag 옆의 <원본이름>_humble 디렉터리
 기존 출력은 덮어쓰지 않으며 *_humble 아래는 검색하지 않습니다.
+기존 출력도 원본과 재검증한 뒤 원본을 삭제합니다.
+메시지 수, 토픽/타입, 타임스탬프, 메시지 내용이 모두 일치해야 삭제합니다.
+변환/검증 실패 또는 bag 이외의 파일이 섞여 있으면 원본을 보존합니다.
 실패한 bag이 있어도 다음 bag을 처리하고, 마지막에 종료 코드 1을 반환합니다.
 ROSBAG_CONVERT_VENV 환경변수로 전용 venv 경로를 바꿀 수 있습니다.
 EOF
@@ -87,10 +91,13 @@ if ! find "$batch_root" \
     exit 1
 fi
 
-# Compare recorded counts (total and per topic/type), without deserializing
-# messages. This checks metadata, not byte-for-byte equality of message data.
-verify_bag() {
+# Stream both bags and compare per-topic content hashes before deleting ONLY
+# the source bag. Unknown files, symlinks, and changing bags prevent deletion.
+verify_and_remove_source() {
     "$converter_python" - "$1" "$2" <<'PY'
+import hashlib
+import shutil
+import struct
 import sys
 from collections import Counter
 from pathlib import Path
@@ -106,22 +113,72 @@ def counts(reader):
     return reader.message_count, topics
 
 
+def snapshot(path):
+    metadata = path / "metadata.yaml"
+    if path.is_symlink() or metadata.is_symlink():
+        raise ValueError(f"심볼릭 링크 bag/metadata는 삭제 대상에서 제외합니다: {path}")
+    with metadata.open() as stream:
+        info = YAML(typ="safe").load(stream)["rosbag2_bagfile_information"]
+    names = {"metadata.yaml"}
+    for name in info["relative_file_paths"]:
+        if not isinstance(name, str) or not name or Path(name).name != name or name in {".", "..", "metadata.yaml"}:
+            raise ValueError(f"bag 내부의 일반 파일 경로만 허용합니다: {name!r}")
+        names.add(name)
+    if {item.name for item in path.iterdir()} != names:
+        raise ValueError(f"metadata에 없는 파일/하위 폴더 또는 누락 파일이 있어 원본을 보존합니다: {path}")
+    state = {}
+    for name in names:
+        item = path / name
+        if item.is_symlink() or not item.is_file():
+            raise ValueError(f"일반 파일이 아닌 bag 항목입니다: {item}")
+        stat = item.stat()
+        state[name] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return info, state
+
+
+def content(reader):
+    actual_counts = Counter()
+    hashes = {}
+    for connection, timestamp, data in reader.messages():
+        key = (connection.topic, connection.msgtype)
+        actual_counts[key] += 1
+        if key not in hashes:
+            hashes[key] = hashlib.sha256()
+        hashes[key].update(struct.pack("<qQ", timestamp, len(data)))
+        hashes[key].update(data)
+    actual = (sum(actual_counts.values()), actual_counts)
+    if actual != counts(reader):
+        raise ValueError("실제 읽은 메시지 수가 metadata와 다릅니다. 원본을 보존합니다.")
+    return actual, {key: value.digest() for key, value in hashes.items()}
+
+
 try:
     src, dst = map(Path, sys.argv[1:])
-    with (dst / "metadata.yaml").open() as stream:
-        info = YAML(typ="safe").load(stream)["rosbag2_bagfile_information"]
+    if src.is_symlink() or dst.is_symlink():
+        raise ValueError("원본/출력 디렉터리가 심볼릭 링크입니다. 원본을 보존합니다.")
+    src, dst = src.resolve(strict=True), dst.resolve(strict=True)
+    if src == src.parent or src.name.endswith("_humble") or dst != src.with_name(src.name + "_humble"):
+        raise ValueError("원본과 바로 옆 _humble 출력 경로를 확인할 수 없습니다.")
+    source_info, source_state = snapshot(src)
+    info, output_state = snapshot(dst)
     if info["version"] != 8 or info["storage_identifier"] != "sqlite3":
         raise ValueError("출력 형식이 sqlite3 / metadata version 8이 아닙니다.")
     with Reader(src) as original, Reader(dst) as converted:
         source_counts, output_counts = counts(original), counts(converted)
-    if source_counts != output_counts:
-        raise ValueError(
-            f"메시지 수 불일치: 원본 {source_counts[0]}, 출력 {output_counts[0]} "
-            "(토픽/타입별 메시지 수도 비교합니다.)"
-        )
-    print(f"[검증 완료] 원본/출력 {source_counts[0]}개, 토픽별 메시지 수 일치")
+        if source_counts != output_counts:
+            raise ValueError(
+                f"메시지 수 불일치: 원본 {source_counts[0]}, 출력 {output_counts[0]} "
+                "(토픽/타입별 메시지 수도 비교합니다.)"
+            )
+        if content(original) != content(converted):
+            raise ValueError("메시지 내용 또는 타임스탬프가 다릅니다. 원본을 보존합니다.")
+    if snapshot(src) != (source_info, source_state) or snapshot(dst) != (info, output_state):
+        raise ValueError("검증 도중 bag 파일이 변경됐습니다. 원본을 보존합니다.")
+    print(f"[검증 완료] {source_counts[0]}개 메시지의 수/토픽/타입/타임스탬프/내용 일치", flush=True)
+    shutil.rmtree(src)
+    print(f"[원본 삭제 완료] {src}")
 except Exception as exc:
-    print(f"[검증 실패] {exc}", file=sys.stderr)
+    print(f"[검증/원본 삭제 실패] {exc}", file=sys.stderr)
     sys.exit(1)
 PY
 }
@@ -131,6 +188,7 @@ succeeded=0
 skipped=0
 failed=0
 planned=0
+removed=0
 printf '[검색 경로] %s\n' "$batch_root"
 
 while IFS= read -r -d '' metadata; do
@@ -144,11 +202,12 @@ while IFS= read -r -d '' metadata; do
             printf '[확인 필요: 불완전한 출력 경로] %s\n' "$dst" >&2
             failed=$((failed + 1))
         elif [[ "$dry_run" == true ]]; then
-            printf '[기존 출력: 건너뜀, 검증 생략] %s\n' "$dst"
+            printf '[기존 출력: 재검증 예정] %s\n[검증 통과 시 원본 삭제 예정] %s\n' "$dst" "$src"
             skipped=$((skipped + 1))
-        elif verify_bag "$src" "$dst"; then
-            printf '[기존 출력: 검증 후 건너뜀] %s\n' "$dst"
+        elif verify_and_remove_source "$src" "$dst"; then
+            printf '[기존 출력 유지] %s\n' "$dst"
             skipped=$((skipped + 1))
+            removed=$((removed + 1))
         else
             printf '[기존 출력 확인 필요] %s\n' "$dst" >&2
             failed=$((failed + 1))
@@ -157,7 +216,7 @@ while IFS= read -r -d '' metadata; do
     fi
 
     if [[ "$dry_run" == true ]]; then
-        printf '[변환 예정] %s\n         -> %s\n' "$src" "$dst"
+        printf '[변환 예정] %s\n         -> %s\n[검증 통과 시 원본 삭제 예정] %s\n' "$src" "$dst" "$src"
         planned=$((planned + 1))
         continue
     fi
@@ -169,9 +228,10 @@ while IFS= read -r -d '' metadata; do
         --dst-storage sqlite3 \
         --dst-version 8 \
         --dst-typestore copy </dev/null; then
-        if verify_bag "$src" "$dst"; then
+        if verify_and_remove_source "$src" "$dst"; then
             printf '[성공] %s\n' "$dst"
             succeeded=$((succeeded + 1))
+            removed=$((removed + 1))
         else
             printf '[출력 확인 필요] %s\n' "$dst" >&2
             failed=$((failed + 1))
@@ -186,8 +246,8 @@ while IFS= read -r -d '' metadata; do
     fi
 done < "$bag_list"
 
-printf '\n[결과] 대상 %s / 성공 %s / 기존 출력 %s / 실패·확인 필요 %s / 변환 예정 %s\n' \
-    "$total" "$succeeded" "$skipped" "$failed" "$planned"
+printf '\n[결과] 대상 %s / 성공 %s / 기존 출력 %s / 원본 삭제 %s / 실패·확인 필요 %s / 변환 예정 %s\n' \
+    "$total" "$succeeded" "$skipped" "$removed" "$failed" "$planned"
 if [[ "$total" == 0 ]]; then
     printf '변환할 metadata.yaml이 없습니다. (*_humble 디렉터리는 제외)\n'
 fi
