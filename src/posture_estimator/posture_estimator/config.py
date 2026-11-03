@@ -16,6 +16,7 @@ NOISE_DEFAULTS = {
 }
 
 MULTITASK_DEFAULTS = {
+    "orientation_weight": 0.01,
     "pose_weight": 1.0,
     "balance_weight": 0.01,
     "energy_weight": 0.1,
@@ -57,6 +58,8 @@ TEST_DEFAULTS = {
     "visualization_output": None,
     "visualize_max_frames": 500,
     "visualize_max_sequences": 5,
+    "visualize_orientation": True,
+    "orientation_arrow_length_m": 0.06,
     "up_axis": "z",
     "rotation_randomize": False,
     "rotation_max_degrees": 20.0,
@@ -140,19 +143,19 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
     for key in ("learning_rate", "weight_decay", "dropout", "velocity_weight", "grad_clip",
                 "rotation_max_degrees", "mocap_noise_std_mm", "imu_lin_noise_std_mps2",
                 "imu_rot_noise_std_degrees", "pose_weight", "balance_weight", "energy_weight",
-                "energy_noise_std"):
+                "energy_noise_std", "orientation_weight", "orientation_arrow_length_m"):
         if key not in settings:
             continue
         value = settings[key]
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"{key} must be a finite nonnegative number")
-        if key in ("learning_rate", "pose_weight") and value == 0:
+        if key in ("learning_rate", "pose_weight", "orientation_arrow_length_m") and value == 0:
             raise ValueError(f"{key} must be positive")
         if key == "dropout" and value >= 1:
             raise ValueError("dropout must be in [0, 1)")
         if key == "rotation_max_degrees" and value > 180:
             raise ValueError("rotation_max_degrees must be in [0, 180]")
-    for key in ("save_predictions", "visualize", "rotation_randomize", "mocap_noise", "imu_noise", "energy_noise"):
+    for key in ("save_predictions", "visualize", "rotation_randomize", "mocap_noise", "imu_noise", "energy_noise", "visualize_orientation"):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key} must be true or false")
     device = settings["device"]

@@ -96,6 +96,7 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
         'target_definition': 'mocap segment origins minus Pelvis origin; NOT anatomical joint centers',
         'orientation_frame': 'mocap' if config.imu_reference_to_mocap is not None else 'imu_reference',
         'quaternion_order': 'xyzw',
+        'input_layout': 'reference_acceleration[12]/acc_divisor,sensor_gyro_rad_s[12],orientation_matrix[36]',
         'selection': chosen.report, 'candidates': candidates, 'warnings': warnings,
         'topic_diagnostics': {name: stream.diagnostics() for name, stream in
                               {**bag.imu, **bag.poses}.items()},
@@ -167,7 +168,8 @@ def log_quality(result, log):
             f'범위 밖 {source["outside_range_frames"]})')
         stats = result.get('topic_diagnostics', {}).get(source['topic'], {})
         key = {'acceleration': 'unavailable_acceleration_count',
-               'orientation': 'unavailable_orientation_count'}.get(source['component'])
+               'orientation': 'unavailable_orientation_count',
+               'gyro': 'unavailable_gyro_count'}.get(source['component'])
         if key and stats.get(key, 0):
             log(f'    원본 covariance=-1: {stats[key]}/{stats["messages"]} messages')
 

@@ -159,13 +159,28 @@ class AlignmentTests(unittest.TestCase):
         bag, config = bag_fixture()
         for i, topic in enumerate(config.imu_topics):
             bag.imu[topic].vectors = [[30 * (i + 1), 0, 0]] * len(bag.imu[topic].recorded)
+            bag.imu[topic].gyro = [[i + .25, -.5, .75]] * len(bag.imu[topic].recorded)
         aligned = align_group(bag, next(iter(bag.groups)), config)
         self.assertEqual(len(aligned.windows), 456)
-        self.assertEqual(aligned.arrays['x'].shape[1], 48)
+        self.assertEqual(aligned.arrays['x'].shape[1], 60)
         self.assertEqual(aligned.arrays['y'].shape[1], 45)
         np.testing.assert_allclose(aligned.arrays['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+        np.testing.assert_allclose(aligned.arrays['x'][0, 12:24],
+                                   [.25, -.5, .75, 1.25, -.5, .75, 2.25, -.5, .75, 3.25, -.5, .75])
+        np.testing.assert_allclose(aligned.arrays['x'][0, 24:].reshape(4, 3, 3),
+                                   np.broadcast_to(np.eye(3), (4, 3, 3)))
         np.testing.assert_allclose(aligned.arrays['pose'][:, 0], 0)
         np.testing.assert_allclose(aligned.arrays['pose'][:, 9, 0], 9)
+
+    def test_invalid_gyro_excludes_windows_and_appears_in_diagnostics(self):
+        bag, config = bag_fixture()
+        topic = config.imu_topics[0]
+        bag.imu[topic].gyro[100] = [np.nan, 0, 0]
+        aligned, _ = choose_group(bag, config)
+        self.assertEqual(aligned.windows, [(i, i + 50) for i in range(456) if not i <= 100 < i + 50])
+        self.assertFalse(aligned.arrays['gyro_valid'][100, 0])
+        self.assertTrue(any(item['topic'] == topic and item['component'] == 'gyro'
+                            for item in aligned.report['invalid_sources']))
 
     def test_one_bad_window_does_not_join_across_dropout(self):
         bag, config = bag_fixture()

@@ -9,16 +9,17 @@ import numpy as np
 
 TARGET_TRANSFORM = {
     "name": "pelvis_thigh_yaw",
-    "version": 1,
+    "version": 2,
     "up_axis": "z",
     "forward_axis": "x",
     "left_axis": "y",
     "heading_segments": ["LThigh", "RThigh"],
     "per_frame": True,
+    "orientation": "segment-to-mocap rotations left-multiplied by the same yaw normalization",
 }
 
 
-def normalize_pose_yaw(pose: np.ndarray, segment_names: Sequence[str]) -> np.ndarray:
+def normalize_pose_yaw(pose: np.ndarray, segment_names: Sequence[str], *, return_transform=False):
     """Center on Pelvis and remove each frame's heading inferred from thigh origins.
 
     Mocap must be Z-up. The horizontal RThigh -> LThigh vector defines +Y;
@@ -47,6 +48,12 @@ def normalize_pose_yaw(pose: np.ndarray, segment_names: Sequence[str]) -> np.nda
     result[..., 0] = ly * centered[..., 0] - lx * centered[..., 1]
     result[..., 1] = lx * centered[..., 0] + ly * centered[..., 1]
     result[..., 2] = centered[..., 2]
+    if return_transform:
+        transform = np.zeros((len(pose), 3, 3), dtype=pose.dtype)
+        transform[:, 0, 0], transform[:, 0, 1] = ly[:, 0], -lx[:, 0]
+        transform[:, 1, 0], transform[:, 1, 1] = lx[:, 0], ly[:, 0]
+        transform[:, 2, 2] = 1
+        return result, transform
     return result
 
 
@@ -77,18 +84,23 @@ def sample_mounting_rotations(rng: np.random.Generator, max_degrees: float,
 
 def randomize_imu_rotations(features: np.ndarray, max_degrees: float,
                             rng: np.random.Generator) -> np.ndarray:
-    """Apply independent, temporally constant mounting offsets to one [T,48] window.
+    """Apply independent, temporally constant mounting offsets to one IMU window.
 
     R maps sensor coordinates into the IMU reference frame: R_new = R @ Q.
     Reference-frame acceleration in the first 12 channels stays unchanged.
     A consistent local acceleration would be Q.T @ a_local, so R_new @ a_new
-    equals R @ a_local. The original feature array is never modified.
+    equals R @ a_local. Sensor-frame gyro also becomes Q.T @ gyro.
+    Supports legacy [acc12, ori36] and current [acc12, gyro12, ori36].
+    The original feature array is never modified.
     """
-    if features.ndim != 2 or features.shape[1] != 48:
-        raise ValueError("IMU features must have shape [T,48].")
+    if features.ndim != 2 or features.shape[1] not in (48, 60):
+        raise ValueError("IMU features must have shape [T,48] or [T,60].")
     offsets = sample_mounting_rotations(rng, max_degrees).astype(features.dtype)
     result = features.copy()
-    orientations = features[:, 12:].reshape(-1, 4, 3, 3)
+    orientations = features[:, -36:].reshape(-1, 4, 3, 3)
     # Explicit contraction avoids float32 batched-matmul errors in some BLAS builds.
-    result[:, 12:] = np.einsum('tsij,sjk->tsik', orientations, offsets).reshape(-1, 36)
+    result[:, -36:] = np.einsum('tsij,sjk->tsik', orientations, offsets).reshape(-1, 36)
+    if features.shape[1] == 60:
+        result[:, 12:24] = np.einsum('sji,tsj->tsi', offsets,
+                                     features[:, 12:24].reshape(-1, 4, 3)).reshape(-1, 12)
     return result

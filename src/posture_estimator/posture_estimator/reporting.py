@@ -7,6 +7,7 @@ import re
 import numpy as np
 
 from .visualization import GT_COLOR, PREDICTION_COLOR, visualize_sequence
+from .rotations import angular_error_degrees
 from .labels import BALANCE_CLASSES
 
 
@@ -121,6 +122,10 @@ def plot_training_history(history, path, *, title="Training history"):
     if any("loss_pose" in (entry.get("train") or {}) for entry in history):
         series.extend((("loss_pose", "Pose loss"), ("balance_accuracy", "Balance accuracy (0–1)"),
                        ("energy_mae", "Energy MAE (points)")))
+    if any("orientation_error_deg" in (entry.get("train") or {}) for entry in history):
+        series.extend((("orientation_error_deg", "Orientation error (deg)"),
+                       ("lower_body_orientation_error_deg", "Lower-body orientation (deg)"),
+                       ("loss_orientation", "Orientation chordal loss")))
     rows = len(series) // 3
     figure = _figure((15, 4.5 * rows))
     axes = figure.subplots(rows, 3, squeeze=False).reshape(-1)
@@ -143,7 +148,27 @@ def plot_training_history(history, path, *, title="Training history"):
     return _save(figure, path)
 
 
-def export_visualizations(collector, schema, output, visualization_output, up_axis, metrics, history, epoch):
+def plot_orientation_diagnostics(rotations, names, times, directory, title):
+    errors = angular_error_degrees(rotations["prediction_orientation"], rotations["target_orientation"])
+    valid = rotations["orientation_valid"]
+    counts = valid.sum(axis=1)
+    per_frame = np.divide(np.where(valid, errors, 0).sum(axis=1), counts,
+                          out=np.full(len(times), np.nan), where=counts > 0)
+    segment_counts = valid.sum(axis=0)
+    per_segment = np.divide(np.where(valid, errors, 0).sum(axis=0), segment_counts,
+                            out=np.full(len(names), np.nan), where=segment_counts > 0)
+    figure = _figure((14, 5))
+    time_axis, segment_axis = figure.subplots(1, 2)
+    time_axis.plot(times, per_frame, color=PREDICTION_COLOR)
+    time_axis.set(xlabel="Time (s)", ylabel="Mean rotation error (deg)", ylim=(0, 180))
+    segment_axis.barh(names, per_segment, color=PREDICTION_COLOR)
+    segment_axis.set(xlabel="Mean rotation error (deg)", xlim=(0, 180))
+    figure.suptitle(f"{title} — orientation error (valid GT only; includes pelvis)")
+    return _save(figure, Path(directory) / "orientation_error.png")
+
+
+def export_visualizations(collector, schema, output, visualization_output, up_axis, metrics, history, epoch, *,
+                          show_orientation=True, orientation_arrow_length_m=0.06):
     """Save every clip/report before the caller opens a blocking GUI window."""
     output = Path(output)
     report_root = output / "visualizations"
@@ -160,6 +185,9 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
         "max_sequences": collector.max_sequences, "max_frames_per_sequence": collector.max_frames,
         "clip_aggregation": "Unique timestamps; predictions averaged across overlapping windows; clean GT",
         "head_aggregation": "Window balance probabilities and energy averaged at each covered timestamp",
+        "orientation_aggregation": "Matrix means projected onto SO(3); invalid GT excluded from angular metrics/arrows",
+        "orientation_arrows": {"enabled": show_orientation, "length_m": orientation_arrow_length_m,
+                               "axes": "local X/Y/Z with lengths 1.0/0.8/0.6; blue GT, orange prediction"},
         "target_transform": schema["target_transform"],
         "all_test_per_segment_error": str(summary),
         "training_curves": str(training) if training else None,
@@ -168,12 +196,16 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
     for number, clip in enumerate(collector.clips.values(), 1):
         target, prediction, times = clip.arrays()
         heads = clip.head_arrays()
+        rotations = clip.orientation_arrays()
         label = Path(clip.source[0]).name if clip.source[0] else clip.directory.name
         print(f"Export visualization {number}/{len(collector.clips)}: {label}", flush=True)
         safe_label = re.sub(r"[^\w.-]+", "_", label)[:80] or "bag"
         directory = report_root / f"{number:02d}_{safe_label}"
         files = plot_clip_diagnostics(target, prediction, schema["segment_names"], times,
                                       schema["root_index"], directory, label)
+        if rotations:
+            files["orientation_error"] = str(plot_orientation_diagnostics(
+                rotations, schema["segment_names"], times, directory, label))
         preview_path = output / ("preview.npz" if number == 1 else f"preview_{number:02d}.npz")
         np.savez_compressed(
             preview_path, target_pose=target, pred_pose=prediction, time=times,
@@ -183,6 +215,9 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             source_json=np.asarray(json.dumps(clip.metadata)),
             **({"balance_probabilities": heads["balance_probabilities"],
                 "balance_classes": np.asarray(BALANCE_CLASSES), "pred_energy": heads["energy"]} if heads else {}),
+            **({"pred_orientation": rotations["prediction_orientation"],
+                "target_orientation": rotations["target_orientation"],
+                "orientation_valid": rotations["orientation_valid"]} if rotations else {}),
         )
         files["preview"] = str(preview_path)
         if visualization_output is not None:
@@ -190,7 +225,8 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             destination = base if number == 1 else base.with_name(f"{base.stem}_{number:02d}{base.suffix}")
             figure, _ = visualize_sequence(
                 target, prediction, schema["segment_names"], times=times,
-                **heads,
+                **heads, **rotations, show_orientation=show_orientation,
+                orientation_arrow_length_m=orientation_arrow_length_m,
                 sample_rate_hz=schema["sample_rate_hz"], up_axis=up_axis,
                 title=f"{label}: pelvis-relative, yaw-normalized pose", output=destination, show=False,
             )

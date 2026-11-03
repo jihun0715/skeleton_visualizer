@@ -6,50 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from posture_estimator.data import IMU_NAMES, SEGMENT_NAMES, WindowDataset, discover_windows
+from posture_estimator.data import SEGMENT_NAMES, WindowDataset, discover_windows
 from posture_estimator.transforms import TARGET_TRANSFORM, normalize_pose_yaw
-
-
-def window_payload(segments=SEGMENT_NAMES, frames=4, rate=50.0):
-    config = {
-        "sample_rate_hz": rate, "window_seconds": frames / rate,
-        "stride_frames": 1, "max_gap_seconds": 0.1, "time_source": "recorded",
-        "imu_time_offset_seconds": 0.0, "mocap_time_offset_seconds": 0.0,
-        "mocap_position_unit": "millimeter", "imu_acc_scale_to_mps2": 1.0,
-        "feature_acc_divisor": 30.0, "imu_reference_to_mocap": None,
-        "gravity_vector": None, "target_segments": list(segments),
-    }
-    time_ns = np.int64(1_750_000_000_000_000_000) + np.rint(np.arange(frames) * 1e9 / rate).astype(np.int64)
-    metadata = {
-        "schema_version": 1, "start_ns": int(time_ns[0]), "config": config,
-        "target_definition": "mocap segment origins minus Pelvis origin; NOT anatomical joint centers",
-        "orientation_frame": "imu_reference", "source_bag": "/private/example/bag",
-    }
-    acc = np.arange(frames * 12, dtype=np.float32).reshape(frames, 4, 3)
-    ori = np.broadcast_to(np.eye(3, dtype=np.float32), (frames, 4, 3, 3)).copy()
-    x = np.concatenate((acc.reshape(frames, 12) / 30.0, ori.reshape(frames, 36)), axis=1)
-    pose = np.arange(frames * len(segments) * 3, dtype=np.float32).reshape(frames, len(segments), 3) / 100.0
-    pose[:, segments.index("Pelvis")] = 0.0
-    return {
-        "x": x, "y": pose.reshape(frames, -1), "pose": pose,
-        "acc": acc, "ori": ori, "time_ns": time_ns,
-        "imu_names": np.asarray(IMU_NAMES), "segment_names": np.asarray(segments),
-        "sample_rate_hz": np.asarray(rate), "metadata_json": np.asarray(json.dumps(metadata)),
-        "imu_valid": np.ones((frames, 4), dtype=bool),
-        "mocap_valid": np.ones((frames, len(segments)), dtype=bool),
-    }
-
-
-def save_window(path, payload=None):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(path, **(window_payload() if payload is None else payload))
-    return path
-
-
-def edit_metadata(payload, key, value):
-    metadata = json.loads(payload["metadata_json"].item())
-    metadata["config"][key] = value
-    payload["metadata_json"] = np.asarray(json.dumps(metadata))
+from window_fixtures import window_payload, save_window, edit_metadata
 
 
 def test_discovery_recursive_deterministic_and_deduplicated(tmp_path):
@@ -77,13 +36,13 @@ def test_inputs_preserved_and_targets_yaw_normalized_without_rewriting_npz(tmp_p
     assert item["time_ns"].dtype == torch.int64
     np.testing.assert_array_equal(item["x"].numpy(), payload["x"])
     np.testing.assert_array_equal(item["x"][:, :12].numpy(), payload["acc"].reshape(4, 12) / 30)
-    np.testing.assert_array_equal(item["x"][:, 12:].numpy(), payload["ori"].reshape(4, 36))
+    np.testing.assert_array_equal(item["x"][:, 24:].numpy(), payload["ori"].reshape(4, 36))
     np.testing.assert_array_equal(item["y"].numpy(), normalize_pose_yaw(payload["pose"], SEGMENT_NAMES))
     assert not np.allclose(item["y"].numpy(), payload["pose"])
     with np.load(dataset.paths[0], allow_pickle=False) as original:
         np.testing.assert_array_equal(original["pose"], payload["pose"])
     assert item["index"] == 0
-    assert dataset.schema["input_dim"] == 48
+    assert dataset.schema["input_dim"] == 60
     assert dataset.schema["window_frames"] == 4
     assert dataset.schema["root_index"] == 0
     assert dataset.schema["target_transform"] == TARGET_TRANSFORM
@@ -153,7 +112,7 @@ def test_stride_and_bag_identity_are_not_feature_schema(tmp_path):
     metadata["group"] = "Body1_static"
     payload["metadata_json"] = np.asarray(json.dumps(metadata))
     dataset = WindowDataset([first, save_window(tmp_path / "second.npz", payload)])
-    assert dataset[1]["x"].shape == (4, 48)
+    assert dataset[1]["x"].shape == (4, 60)
 
 
 def test_segment_order_must_match_across_windows(tmp_path):
@@ -204,14 +163,19 @@ def test_corrupt_required_values_report_path(tmp_path, kind):
         WindowDataset([save_window(tmp_path / "broken.npz", payload)])
 
 
-def test_unused_optional_gyro_and_orientation_can_be_invalid(tmp_path):
+def test_invalid_orientation_is_masked_but_invalid_gyro_is_rejected(tmp_path):
     payload = window_payload()
     payload["gyro"] = np.full((4, 4, 3), np.nan, dtype=np.float32)
     payload["mocap_quat"] = np.full((4, 15, 4), np.nan, dtype=np.float32)
     payload["gyro_valid"] = np.zeros((4, 4), dtype=bool)
     payload["mocap_orientation_valid"] = np.zeros((4, 15), dtype=bool)
+    with pytest.raises(ValueError, match="gyro"):
+        WindowDataset([save_window(tmp_path / "invalid_gyro.npz", payload)])
+    payload["gyro"] = window_payload()["gyro"]
+    payload["gyro_valid"][:] = True
     dataset = WindowDataset([save_window(tmp_path / "sample.npz", payload)])
-    assert torch.isfinite(dataset[0]["x"]).all()
+    assert not dataset[0]["orientation_valid"].any()
+    assert torch.isfinite(dataset[0]["orientation"]).all()
 
 
 def test_non_integer_nanosecond_period_accepts_converter_rounding(tmp_path):

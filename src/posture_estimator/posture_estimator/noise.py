@@ -62,7 +62,7 @@ def gaussian_so3(rng: np.random.Generator, std_degrees: float, count: int = 4) -
 def apply_window_noise(features: np.ndarray, pose: np.ndarray, config: NoiseConfig, *,
                        root_index: int, acc_divisor: float, gravity_vector=None,
                        seed: int = 0, sample_index: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Return noisy [T,48] features and [T,J,3] targets, preserving both originals.
+    """Return noisy [T,60] (or legacy [T,48]) features and [T,J,3] targets.
 
     Pose noise is added AFTER yaw normalization; Pelvis stays at zero. The
     offset is independent per segment/XYZ, so temporal velocities are preserved.
@@ -74,8 +74,8 @@ def apply_window_noise(features: np.ndarray, pose: np.ndarray, config: NoiseConf
     Unlike transforms.py's right-multiplied mounting offsets, this models an
     erroneous orientation estimate with the sensor measurement held fixed.
     """
-    if features.ndim != 2 or features.shape[1] != 48:
-        raise ValueError("IMU features must have shape [T,48]")
+    if features.ndim != 2 or features.shape[1] not in (48, 60):
+        raise ValueError("IMU features must have shape [T,48] or [T,60]")
     if pose.ndim != 3 or pose.shape[0] != features.shape[0] or pose.shape[-1] != 3:
         raise ValueError("Pose must have shape [T,J,3] with matching T")
     if not 0 <= root_index < pose.shape[1]:
@@ -105,8 +105,9 @@ def apply_window_noise(features: np.ndarray, pose: np.ndarray, config: NoiseConf
     if config.imu_noise:
         if config.imu_rot_noise_std_degrees > 0:
             rotation = gaussian_so3(rng(1), config.imu_rot_noise_std_degrees)
-            orientations = features[:, 12:].reshape(-1, 4, 3, 3)
-            noisy_features[:, 12:] = np.einsum('sij,tsjk->tsik', rotation, orientations).reshape(-1, 36)
+            orientations = features[:, -36:].reshape(-1, 4, 3, 3)
+            noisy_features[:, -36:] = np.einsum('sij,tsjk->tsik', rotation, orientations).reshape(-1, 36)
+            # Sensor-frame gyro is unchanged by a reference-frame orientation error.
             acceleration = features[:, :12].reshape(-1, 4, 3).astype(np.float64) * acc_divisor
             acceleration = np.einsum('sij,tsj->tsi', rotation, acceleration - gravity) + gravity
             noisy_features[:, :12] = (acceleration / acc_divisor).reshape(-1, 12)

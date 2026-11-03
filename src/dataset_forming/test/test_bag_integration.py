@@ -150,7 +150,7 @@ class IntegrationTests(unittest.TestCase):
                 self.assertTrue((output / record['manifest']).is_file())
                 self.assertEqual(target.name, 'Soccer_Mocap__accel-decel__100__take001__window00000.npz')
                 with np.load(target, allow_pickle=False) as data:
-                    self.assertEqual(data['x'].shape, (50, 48))
+                    self.assertEqual(data['x'].shape, (50, 60))
                     self.assertEqual(data['y'].shape, (50, 45))
                     self.assertEqual(data['x'].dtype, np.float32)
                     self.assertEqual(data['time_ns'].dtype, np.int64)
@@ -176,7 +176,7 @@ class IntegrationTests(unittest.TestCase):
             for start, name in zip(range(10, 16), record['files']):
                 self.assertTrue(name.endswith(f'__window{start:05d}.npz'))
                 with np.load(output / name, allow_pickle=False) as data:
-                    self.assertEqual(data['x'].shape, (50, 48))
+                    self.assertEqual(data['x'].shape, (50, 60))
                     self.assertTrue(data['imu_valid'].all())
                     self.assertEqual(json.loads(str(data['metadata_json']))['start_frame'], start)
 

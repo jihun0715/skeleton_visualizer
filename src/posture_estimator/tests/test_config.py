@@ -60,6 +60,8 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(test.visualization_output)
         self.assertFalse(test.visualize)
         self.assertEqual(test.visualize_max_sequences, 5)
+        self.assertTrue(test.visualize_orientation)
+        self.assertEqual(test.orientation_arrow_length_m, 0.06)
         self.assertFalse(test.rotation_randomize)
         self.assertEqual(test.rotation_max_degrees, 20.0)
         self.assertEqual(test.seed, 42)
@@ -123,6 +125,7 @@ class ConfigTests(unittest.TestCase):
             ("resume", ""), ("batch_size", True), ("epochs", 0), ("num_workers", -1),
             ("hidden_size", 4.5), ("seed", -1), ("learning_rate", 0),
             ("velocity_weight", float("nan")), ("weight_decay", float("inf")),
+            ("orientation_weight", -1), ("orientation_weight", True),
             ("dropout", 1), ("grad_clip", "1"), ("device", "cuda:-1"),
         ):
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
@@ -134,6 +137,8 @@ class ConfigTests(unittest.TestCase):
             ("save_predictions", 1), ("visualize_max_frames", 0),
             ("visualize_max_sequences", 0), ("visualize_max_sequences", 1.5),
             ("visualize_max_sequences", True),
+            ("visualize_orientation", 1), ("orientation_arrow_length_m", 0),
+            ("orientation_arrow_length_m", float("inf")),
             ("up_axis", "x"), ("visualization_output", "overlay.pdf"),
         ):
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
@@ -147,6 +152,7 @@ class ConfigTests(unittest.TestCase):
     def test_multihead_loss_and_training_only_energy_noise_options(self):
         config = load_config(self.write({"train_dir": ["a"]}), "train")
         self.assertEqual((config.pose_weight, config.balance_weight, config.energy_weight), (1.0, 0.01, 0.1))
+        self.assertEqual(config.orientation_weight, 0.01)
         self.assertTrue(config.energy_noise)
         self.assertEqual(config.energy_noise_std, 10)
         for key, value in (("pose_weight", 0), ("balance_weight", -1), ("energy_weight", float("nan")),

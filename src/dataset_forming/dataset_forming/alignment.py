@@ -128,7 +128,8 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
             {'topic': topic, 'component': 'acceleration', **ad},
             {'topic': topic, 'component': 'orientation', **qd},
         ])
-        g, valid_g = interpolate(times, angular, grid, gap)
+        g, valid_g, gd = interpolate(times, angular, grid, gap, diagnostics=True)
+        input_quality.append({'topic': topic, 'component': 'gyro', **gd})
         sensor_acc.append(a * config.imu_acc_scale_to_mps2)
         sensor_quat.append(q)
         gyro.append(g)
@@ -153,10 +154,12 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
         qv.append(vq)
     position = np.stack(pos, axis=1)
     imu_valid, mocap_valid = np.stack(iv, axis=1), np.stack(pv, axis=1)
-    valid = imu_valid.all(axis=1) & mocap_valid.all(axis=1)
+    gyro_valid = np.stack(gv, axis=1)
+    valid = imu_valid.all(axis=1) & gyro_valid.all(axis=1) & mocap_valid.all(axis=1)
     root_index = config.target_segments.index('Pelvis')
     relative = position - position[:, root_index:root_index+1]
     x = np.concatenate((acc.reshape(len(grid), 12) / config.feature_acc_divisor,
+                        np.stack(gyro, axis=1).reshape(len(grid), 12),
                         ori.reshape(len(grid), 36)), axis=1)
     size = config.window_frames
     windows, window_report = find_windows(valid, size, config.stride_frames)
@@ -169,7 +172,7 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
         'root_pos': position[:, root_index], 'pose': relative,
         'x': x, 'y': relative.reshape(len(grid), -1),
         'imu_valid': imu_valid, 'mocap_valid': mocap_valid,
-        'gyro_valid': np.stack(gv, axis=1),
+        'gyro_valid': gyro_valid,
         'mocap_orientation_valid': np.stack(qv, axis=1),
     }
     arrays = {k: v.astype(np.float32) if v.dtype.kind == 'f' and k != 'time' else v

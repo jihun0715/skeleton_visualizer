@@ -38,7 +38,7 @@ def test_nonzero_root_index_is_exact_zero_and_nonroot_loss_trains_backbone():
     config = ModelConfig(num_segments=4, root_index=2, embedding_size=8,
                          hidden_size=6, num_layers=2, dropout=0.0)
     model = PoseEstimator(config)
-    inputs = torch.randn(2, 5, 48)
+    inputs = torch.randn(2, 5, 60)
     prediction = model(inputs)["pose"]
     assert prediction.shape == (2, 5, 4, 3)
     assert torch.count_nonzero(prediction[:, :, 2]) == 0

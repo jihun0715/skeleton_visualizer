@@ -60,7 +60,7 @@ def train(args):
     model = restored_model if checkpoint else PoseEstimator(config)
     model.to(device)
     criterion = MultiTaskLoss(schema["root_index"], schema["sample_rate_hz"], settings["velocity_weight"],
-                              **{key: settings[key] for key in ("pose_weight", "balance_weight", "energy_weight")})
+                              **{key: settings[key] for key in ("pose_weight", "balance_weight", "energy_weight", "orientation_weight")})
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], weight_decay=settings["weight_decay"])
     start_epoch, history, best = 0, [], None
     selection = "val_mpjpe_mm" if validation_data else "train_loss_pose"
@@ -97,7 +97,8 @@ def train(args):
         "validation_labels": validation_data.label_summary if validation_data else None,
     })
     print(f"Device: {device} | train: {len(training_data)} windows | val: {len(val_paths)} windows")
-    print(f"Input: {schema['window_frames']} x {schema['input_dim']} | target: {len(schema['segment_names'])} segment origins")
+    print(f"Input: {schema['window_frames']} x {schema['input_dim']} | target: {len(schema['segment_names'])} segment positions + orientations")
+    print(f"Orientation loss weight: {settings['orientation_weight']} | masked SO(3) chordal MSE")
     print(f"Path labels: {json.dumps(training_data.label_summary)}")
     for task in ("balance", "energy"):
         if training_data.label_summary[f"{task}_windows"] == 0:
@@ -131,7 +132,7 @@ def train(args):
             best = current
         history.append({"epoch": epoch, "train": train_result, "validation": val_result})
         state = {
-            "format_version": 2, "epoch": epoch, "model_config": model.config.to_dict(),
+            "format_version": 3, "epoch": epoch, "model_config": model.config.to_dict(),
             "model_state": model.state_dict(), "optimizer_state": optimizer.state_dict(),
             "schema": schema, "train_config": settings, "best_metric": best,
             "selection": selection, "history": history, "rng_state": torch.get_rng_state(),
@@ -144,6 +145,8 @@ def train(args):
             save_checkpoint(output / "best.pt", state)
         write_json(output / "history.json", history)
         print(json.dumps({"epoch": epoch, "train_mpjpe_mm": train_result["mpjpe_mm"],
+                          "train_orientation_error_deg": train_result["orientation_error_deg"],
+                          "val_orientation_error_deg": val_result["orientation_error_deg"] if val_result else None,
                           "val_mpjpe_mm": val_result["mpjpe_mm"] if val_result else None,
                           "train_balance_accuracy": train_result["balance_accuracy"],
                           "train_energy_mae": train_result["energy_mae"],

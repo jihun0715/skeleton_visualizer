@@ -1,6 +1,7 @@
 # posture_estimator
 
-양측 허벅지·정강이의 IMU 4개로 **Pelvis 기준, yaw가 정규화된 mocap segment 원점 XYZ**를 예측합니다.
+양측 허벅지·정강이의 IMU 4개로 **Pelvis 기준, yaw가 정규화된 mocap segment 원점 XYZ와 방향**을 예측합니다.
+입력은 가속도 3 + 각속도 3 + 회전행렬 9, 센서 4개를 합쳐 프레임당 60차원입니다.
 `dataset_forming`이 만든 NPZ를 읽어 학습 시 전처리하며 원본 파일은 수정하지 않습니다.
 ROS, SMPL, 외부 모델 가중치가 필요하지 않습니다.
 공유 backbone에 `pose_head`, `balance_head`, `energy_head`를 연결합니다. Pose는 프레임별,
@@ -78,6 +79,7 @@ cd /path/to/soccer_ws
   "imu_lin_noise_std_mps2": 0.01,
   "imu_rot_noise_std_degrees": 0.1,
   "pose_weight": 1.0,
+  "orientation_weight": 0.01,
   "balance_weight": 0.01,
   "energy_weight": 0.1,
   "energy_noise": true,
@@ -108,7 +110,7 @@ training **pose loss**가 가장 낮은 모델을 저장하며, 이때는 검증
 다른 파일명으로 저장된 동일 원본·겹치는 시간까지 자동 탐지하는 것은 아닙니다.
 Bag 바로 위 폴더의 `70`, `100`은 이제 **energy 라벨**로 해석합니다.
 
-학습·검증 batch 진행률은 tqdm에 표시하며 pose loss·위치 오차(mm), 라벨이 있는 경우
+학습·검증 batch 진행률은 tqdm에 표시하며 pose loss·위치 오차(mm)·방향 오차(deg), 라벨이 있는 경우
 balance accuracy·energy MAE를 보여줍니다.
 
 ### 경로에서 보조 라벨 읽기
@@ -150,6 +152,7 @@ Seed와 윈도우 index로 결정하므로 batch 크기·shuffle·worker 수가 
 | `weight_decay` | 0 |
 | `grad_clip` | 1.0; 0이면 비활성화 |
 | `velocity_weight` | 0; 필요하면 작은 값으로 추가 실험 |
+| `orientation_weight` | 0.01; pose loss 안의 회전행렬 MSE 가중치 |
 | `pose_weight` | 1.0; 0보다 커야 함 |
 | `balance_weight` | 0.01; 분류 CE 가중치, 0이면 해당 loss 비활성화 |
 | `energy_weight` | 0.1; 100으로 정규화한 energy MSE 가중치 |
@@ -176,7 +179,7 @@ runs/baseline/
 ├── last.pt          # 마지막 완료 epoch; optimizer와 RNG 포함
 ├── config.json      # 실행 기록: 모델, 학습, 센서·segment 순서, 좌표계/정규화 설정
 ├── history.json     # epoch별 train/validation loss 및 지표
-├── training_curves.png # loss·전체/하체 MPJPE·balance accuracy·energy MAE 그래프
+├── training_curves.png # loss·MPJPE·방향 오차·balance accuracy·energy MAE 그래프
 ├── train_files.txt  # 사용한 정확한 파일 목록
 └── val_files.txt
 ```
@@ -186,9 +189,10 @@ runs/baseline/
 학습을 재개하려면 `config/train.json`의 다음 항목을 바꾼 뒤 같은 명령을 실행하세요.
 `epochs`는 추가 횟수가 아니라 최종 누적 epoch 수입니다.
 
-현재 checkpoint는 세 head와 라벨 정의를 포함하는 **format_version 2**입니다.
-이전 pose-only checkpoint(version 1)는 resume/test에 직접 사용하지 않습니다.
-멀티헤드는 `resume: null`과 새 빈 `output` 경로로 학습하세요. 기존 파일은 변경하지 않습니다.
+현재 checkpoint는 **60차원 입력과 위치·방향 출력, 세 head를 포함하는 format_version 3**입니다.
+이전 checkpoint(version 1/2)는 입력층과 pose head의 크기가 달라 resume/test에 사용할 수 없습니다.
+`resume: null`과 새 빈 `output` 경로로 다시 학습하세요. 기존 파일은 변경하지 않습니다.
+기존 schema 1 NPZ는 저장된 gyro를 읽어 60차원으로 구성하므로, 필요한 측정값이 유효하면 그대로 사용합니다.
 
 ```json
 {
@@ -220,6 +224,7 @@ SO(3) 부피에 대해 균일하게 뽑는 방식과는 다릅니다.
 입력 회전행렬에는 `R_new = R @ Q`를 적용합니다. 현재 x의 앞 12개 가속도 값은 이미
 IMU reference 좌표계 값이므로 바꾸지 않습니다. 부착축 변경에 맞춰 센서 좌표 가속도를
 `Q.T @ a_sensor`로 표현하면 `R_new @ a_new = R @ a_sensor`가 되기 때문입니다.
+Sensor-local 각속도 12개 채널에는 `gyro_new = Q.T @ gyro`를 적용합니다.
 이는 같은 측정 위치에서의 부착 회전 변화에 해당하며 부착 위치 이동을 모사하지 않습니다.
 학습에서는 epoch마다 새 회전을 뽑고, 테스트에서는 `seed`(기본 42)와 정렬된 윈도우 번호로
 재현합니다. 같은 파일 목록과 seed라면 batch 크기나 worker 수를 바꿔도 같은 Q를 사용합니다.
@@ -231,11 +236,17 @@ GT는 모든 train/validation/test에서 **매 프레임** 다음과 같이 정�
 2. `LThigh - RThigh`를 XY 평면에 투영하고 정규화하여 왼쪽 축을 구합니다.
 3. `앞쪽 = 왼쪽 × 위쪽(+Z)`로 기준축을 구성합니다.
 4. GT 위치를 `+X 앞, +Y 왼쪽, +Z 위` 좌표로 변환합니다.
+5. 같은 yaw 변환 `A`를 mocap 방향에도 적용합니다: `R_target = A @ R_mocap`.
 
 Mocap 데이터는 **Z-up**이어야 하고, `Pelvis`, `LThigh`, `RThigh`가 모두 필요합니다.
 수평 허벅지 간격이 `1e-5 m` 미만인 프레임은 방향을 정할 수 없어 파일명과 프레임 번호를
 포함한 오류를 냅니다. 이 방향은 양쪽 허벅지 segment 원점으로 정의한 방향이며, 별도 골반
 orientation을 직접 측정한 값은 아닙니다. 회전은 거리와 높이를 보존합니다.
+
+`mocap_quat`는 **xyzw 순서, segment 로컬 좌표에서 mocap/world 좌표로의 회전**으로 해석합니다.
+부모 segment 기준의 상대 quaternion을 기록한 데이터라면 upstream에서 world 기준으로 변환해야 합니다.
+출력 방향은 mocap이 정의한 segment 축이며, 해부학적 관절각과 동일하지 않습니다.
+관절각으로 해석하려면 segment 축의 정의와 해부학적 좌표계 정렬을 확인해야 합니다.
 
 GT에서 계산한 yaw는 **정답을 만드는 데만 사용하며 IMU 입력에는 사용하지 않습니다**.
 추론 모델은 IMU 4개만으로 이 정규화 좌표의 포즈를 출력합니다. World 방향은 출력하지 않으며,
@@ -243,8 +254,8 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
 정렬이나 모든 부착 오차를 자동 해결하거나 임의 부착에 대한 정확도를 보장하지는 않습니다.
 
 **이 변경 이전의 world 축 기반 체크포인트는 호환되지 않습니다.** 혼용을 거부하며,
-`resume: null`과 새 `output` 경로로 다시 학습해야 합니다. 기존 NPZ는 재생성할 필요가 없습니다
-(위의 Z-up/segment 조건을 만족할 때). GT, 예측 저장, 시각화, loss, MPJPE는 모두 새 좌표계를 사용합니다.
+`resume: null`과 새 `output` 경로로 다시 학습해야 합니다. 기존 NPZ는 위의 좌표계 조건과 아래
+gyro/quaternion 계약을 만족하면 재생성할 필요가 없습니다. GT, 예측 저장, 시각화, loss, MPJPE는 같은 정규화 좌표계를 사용합니다.
 따라서 기존 world 축 MPJPE와 직접 비교할 수 없습니다.
 
 ## Gaussian 위치·가속도·회전 노이즈
@@ -264,6 +275,7 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
   `mocap_noise_std_mm: 1.0`은 각 축 표준편차 1mm이며 내부에서는 m로 변환합니다.
   Pelvis는 0으로 유지하고, 노이즈를 넣은 위치로 yaw를 다시 계산하지 않습니다.
   윈도우 내 offset이 일정하므로 GT의 프레임 간 변화량은 유지됩니다.
+  이 옵션은 XYZ에만 적용하며 mocap orientation GT는 바꾸지 않습니다.
 - **IMU 가속도:** 평균 0 Gaussian offset을 IMU reference 좌표계의 각 축에 더합니다.
   `imu_lin_noise_std_mps2: 0.01`의 단위는 m/s²이며, NPZ에 기록된 `feature_acc_divisor`로
   나눈 뒤 x의 앞 12개 채널에 적용합니다.
@@ -273,8 +285,9 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
   orientation 추정 오차를 `R_new = Q @ R`로 모사하고, 가속도에도 같은 Q를 적용합니다.
   저장된 가속도가 `a = R @ a_sensor + g`라면 `a_new = Q @ (a - g) + g`로 계산하여
   기존 중력 보정과 일관성을 유지합니다. 이후 독립적인 가속도 Gaussian offset을 더합니다.
+  이때 sensor-local gyro는 유지합니다. 별도의 gyro Gaussian 노이즈는 추가하지 않습니다.
 
-기존 `rotation_randomize`는 **센서 부착축 변경**(`R @ Q`, reference 가속도 유지),
+기존 `rotation_randomize`는 **센서 부착축 변경**(`R @ Q`, reference 가속도 유지, gyro는 `Q.T @ gyro`),
 새 `imu_noise`의 회전은 **orientation 추정 오차**(`Q @ R`, 가속도도 함께 변경)를 모사합니다.
 둘을 켜면 기존 부착 증강 다음에 작은 Gaussian 노이즈가 적용됩니다.
 
@@ -309,6 +322,8 @@ world pose로 복원하려면 별도의 heading과 Pelvis 위치가 필요합니
   "seed": 42,
   "save_predictions": false,
   "visualize": false,
+  "visualize_orientation": true,
+  "orientation_arrow_length_m": 0.06,
   "visualization_output": null,
   "visualize_max_frames": 500,
   "visualize_max_sequences": 5,
@@ -333,10 +348,17 @@ python -m posture_estimator.test
 정규화된 포즈는 Z-up이므로 `"up_axis": "z"`를 사용하세요.
 이 옵션은 카메라 방향만 바꾸며 Y-up 원본 데이터를 Z-up으로 변환하지 않습니다.
 
+`visualize_orientation: true`이면 각 segment 원점에 **작고 얇은 X/Y/Z 축 화살표**도 표시합니다.
+방향 역시 GT는 파랑, 예측은 주황입니다. X축 길이는 `orientation_arrow_length_m`(기본 0.06m),
+Y/Z축은 각각 그 길이의 80%/60%입니다. 표시를 끄려면 `false`로 바꾸세요.
+화살표는 segment 회전행렬의 축을 표시하며, 이웃 segment를 잇는 뼈 방향과는 구별됩니다.
+무효 quaternion의 GT 화살표는 숨기고, 모델의 예측 화살표는 표시합니다.
+
 시각화는 정렬된 테스트 파일 순서에서 **서로 다른 bag 최대 5개**를 선택하고,
 **bag마다 최대 500개 고유 timestamp**를 사용합니다. Bag이 5개보다 적으면 있는 만큼만 저장합니다.
 `"visualize_max_sequences": 5`로 개수, `"visualize_max_frames": 1500`으로 길이를 바꿀 수 있습니다.
-같은 bag의 여러 윈도우를 별도 영상으로 세지 않으며, 겹친 timestamp의 예측은 평균합니다.
+같은 bag의 여러 윈도우를 별도 영상으로 세지 않으며, 겹친 timestamp의 위치 예측은 평균합니다.
+방향은 회전행렬을 평균한 뒤 SVD로 SO(3)에 투영하여 직교성과 determinant +1을 유지합니다.
 같은 bag의 여러 body/group 또는 중복 export가 있으면 처음 만난 directory/group 하나만 표시합니다.
 서로 다른 bag의 timestamp는 합치지 않습니다. 특정 동작을 보고 싶으면 그 bag 경로를
 `test_dir`로 지정하세요. **평가 지표는 시각화 개수·길이와 관계없이 모든 테스트
@@ -367,25 +389,32 @@ Docker에는 필요한 의존성이 포함되어 있습니다. 동영상 출력�
 
 - `metrics.json`: 전체·하체 평균 segment 위치 오차 `mpjpe_mm`, `lower_body_mpjpe_mm`,
   좌표별 RMSE, segment별 오차, 평가 개수, 스키마. Pelvis는 전체·하체 평균에서 제외합니다.
+  방향은 `orientation_error_deg`, `lower_body_orientation_error_deg`,
+  `per_segment_orientation_deg`와 유효 평가 개수로 기록합니다. 두 회전 사이의 최단 회전각(deg)을
+  사용하며, 방향 GT가 유효한 프레임·segment만 집계합니다. 방향의 전체 평균에는 Pelvis도 포함됩니다.
 - `test_files.txt`: 사용한 테스트 파일 목록.
 - `head_predictions.csv`: `save_predictions`와 무관하게 모든 테스트 윈도우의 balance 분류·세 클래스
   확률과 energy 예측을 저장합니다. 원본 파일·시간 범위·task·존재하는 GT도 함께 기록합니다.
   GT가 없는 head도 예측은 출력하며, 그 head의 GT 칸은 비워 둡니다.
 - `predictions/*.npz`: `"save_predictions": true` 설정 시 `pred_pose`, `target_pose`, `time_ns`,
   `segment_names`, `source_file`, `target_transform_json`. Pose shape은 `[T,J,3]`, 단위는 m입니다.
+  `pred_orientation`, `target_orientation`은 `[T,J,3,3]` 회전행렬이며,
+  `orientation_valid`는 `[T,J]` GT 유효 mask입니다. 무효 GT 행렬은 identity로 채워집니다.
   `mocap_noise: true`이면 `noisy_target_pose`도 포함합니다.
   또한 `balance_logits`, `balance_probabilities`, `pred_balance`, `pred_energy`, `balance_classes`,
   `balance_target`(-1이면 없음), `energy_target`, `energy_mask`를 저장합니다.
   Energy GT는 `energy_mask=true`인 경우에만 유효합니다.
 - `preview.npz`, `preview_02.npz`, …: bag별 timestamp 중복을 합친 pose, 상대 시간 `time`,
   원본 `time_ns`, `target_transform_json`, 원본 metadata `source_json`.
+  같은 프레임의 `pred_orientation`, `target_orientation`, `orientation_valid`도 저장합니다.
 - `visualizations/01_<bag명>/` 등의 bag별 폴더:
   - `error_over_time.png`: 시간별 전체·하체 평균 위치 오차(mm), pelvis 제외.
   - `per_segment_error.png`: 해당 clip의 segment별 평균 위치 오차(mm), pelvis 제외.
+  - `orientation_error.png`: 시간별·segment별 방향 오차(deg), 유효 GT만 사용하고 Pelvis 포함.
   - `foot_xyz.png`: 좌우 발의 XYZ GT/예측 궤적(m). 골반 상대·yaw 정규화 좌표이며 세계 좌표의 이동 경로는 아닙니다.
 - `visualizations/per_segment_error_all_test.png`: 모든 테스트 윈도우의 segment별 오차.
 - `visualizations/training_curves.png`: 평가한 checkpoint에 저장된 epoch까지의 train/validation
-  loss·전체/하체 MPJPE·balance accuracy·energy MAE. Validation 기록이 없으면 train만 표시합니다. 전체 학습 이력은 train의
+  loss·전체/하체 MPJPE·방향 오차·방향 loss·balance accuracy·energy MAE. Validation 기록이 없으면 train만 표시합니다. 전체 학습 이력은 train의
   `output/training_curves.png`에서 확인합니다.
 - `visualizations/manifest.json`: 선택된 bag·group·원본 디렉터리, 프레임 수, 시간 범위, 생성 파일 경로.
 
@@ -412,11 +441,13 @@ mocap segment 원점**입니다. 스켈레톤 연결선 역시 이 원점 사이
 ## 모델과 loss
 
 ```text
-x [B,T,48]
-  → Linear(48,512) + ReLU + Dropout
+x [B,T,60]
+  → Linear(60,512) + ReLU + Dropout
   → 2-layer BiLSTM (hidden=512 each direction)
   → shared features [B,T,1024]
-      ├─ pose Linear head → pelvis-relative, yaw-normalized XYZ [B,T,J,3]
+      ├─ pose Linear head → XYZ + 6D rotation
+      │     ├─ pelvis-relative, yaw-normalized XYZ [B,T,J,3]
+      │     └─ 6D → SO(3) rotation matrices [B,T,J,3,3]
       └─ mean over time → [B,1024]
           ├─ balance Linear head → logits [B,3] → softmax / argmax
           └─ energy Linear head → 100 × sigmoid → score [B]
@@ -426,6 +457,9 @@ x [B,T,48]
 모든 head가 한 번의 forward에서 동시에 출력되며, 경로 라벨은 **loss mask로만** 쓰입니다.
 라벨이나 동작명을 네트워크 입력으로 주거나 action별로 energy를 추가 scaling하지 않습니다.
 Pelvis를 제외한 J−1개의 XYZ를 예측하고 Pelvis 위치에는 정확한 0을 삽입합니다.
+방향은 **Pelvis를 포함한 J개 segment 모두** 예측합니다. pose head의 선형 출력 크기는
+`3*(J-1) + 6*J`입니다. 회전은 두 3D 벡터를 직교화하는 6D 표현을 사용하며,
+마지막에 직교 회전행렬로 변환합니다. Quaternion의 `q`와 `-q`가 같은 회전인 문제를 피합니다.
 
 기본 loss는 Pelvis를 제외한 좌표의 MSE입니다.
 
@@ -433,27 +467,32 @@ Pelvis를 제외한 J−1개의 XYZ를 예측하고 Pelvis 위치에는 정확�
 L_position = mean((pred_xyz - gt_xyz)^2)                       # m²
 L_velocity = mean(((pred[t]-pred[t-1]) / dt
                  - (gt[t]-gt[t-1]) / dt)^2)                    # (m/s)²
-L_pose = L_position + velocity_weight * L_velocity
+L_orientation = mean((R_pred[valid] - R_gt[valid])^2)          # dimensionless chordal MSE
+L_pose = L_position + velocity_weight * L_velocity + orientation_weight * L_orientation
 L_balance = CE(balance_logits[balance_mask], balance_GT[balance_mask])
 L_energy = mean(((energy_pred[energy_mask] - energy_GT_noisy[energy_mask]) / 100)^2)
 L = pose_weight * L_pose + balance_weight * L_balance + energy_weight * L_energy
 dt = 1 / sample_rate_hz
 ```
 
-Pose는 전체 batch, 보조 loss는 해당 라벨이 있는 샘플만 평균합니다. 라벨이 없는 head는
+위치는 전체 batch, 방향은 `mocap_orientation_valid=true`인 프레임·segment만 평균합니다.
+방향 GT가 없는 batch는 방향 loss를 0으로 두고, 학습 epoch 전체에 유효 방향 GT가 없는데
+`orientation_weight > 0`이면 오류를 냅니다. 보조 loss는 해당 라벨이 있는 샘플만 평균합니다. 라벨이 없는 보조 head는
 그 batch의 gradient가 `None`이므로 AdamW의 momentum/weight decay로도 갱신되지 않습니다.
 두 보조 loss를 각각 작은 초기 가중치로 시작하도록 설정했습니다. Pose와 보조 task의 실제 성능을
 확인하며 조절하세요. `best.pt` 선택은 계속 pose 성능을 우선합니다.
-Epoch 로그의 `loss_pose`/`loss_balance`/`loss_energy`는 각 task에 해당하는 모든 샘플의 평균이고,
-`loss_total`은 이 평균들의 가중합입니다. 해당 보조 라벨이 없으면 그 loss는 `null`입니다.
+Epoch 로그의 위치/velocity loss는 전체 윈도우 평균, `loss_orientation`은 유효 방향 GT 개수로
+가중한 평균, balance/energy loss는 해당 라벨의 윈도우 평균입니다. `loss_pose`, `loss_total`은
+이 평균들의 가중합입니다. 해당 방향/보조 GT가 없으면 개별 loss는 `null`입니다.
 
-추론 코드에서 반환값은 다음처럼 사용합니다. `inputs`는 전처리된 `[B,T,48]` IMU tensor입니다.
+추론 코드에서 반환값은 다음처럼 사용합니다. `inputs`는 전처리된 `[B,T,60]` IMU tensor입니다.
 
 ```python
 model.eval()
 with torch.inference_mode():
     outputs = model(inputs)
     pose = outputs["pose"]                       # [B,T,J,3]
+    orientation = outputs["orientation"]         # [B,T,J,3,3], segment → normalized frame
     balance_prob = outputs["balance_logits"].softmax(dim=-1)  # [B,3]
     balance_class = balance_prob.argmax(dim=-1)   # 0=left, 1=right, 2=balanced
     energy = outputs["energy"]                   # [B], 0~100
@@ -461,20 +500,27 @@ with torch.inference_mode():
 
 `velocity_weight=0`이 기본입니다. 양수로 설정하면 yaw 정규화 좌표에서의 GT 변화율까지 맞춥니다.
 World 좌표계에서의 관절 속도나 사람이 방향을 전환하는 yaw 각속도를 맞추는 loss는 아닙니다.
-현재 target이 segment 원점이므로 해부학적 bone-length 제약이나 관절 회전/FK loss는 넣지 않았습니다.
+Mocap segment orientation loss는 사용하지만 해부학적 bone-length 제약이나 FK loss는 넣지 않았습니다.
 BiLSTM은 윈도우 전체를 사용하므로 각 프레임에 미래 문맥이 들어갑니다. 무지연 causal 추론 모델은 아닙니다.
 
 ## NPZ 계약
 
-`allow_pickle=False`로 로드합니다. 가속도를 다시 30으로 나누거나 feature를 재배열하지 않습니다.
-`rotation_randomize`는 x의 회전행렬 부분에 부착 증강을 적용하며, y에는 위의 yaw 정규화를 적용합니다.
+`allow_pickle=False`로 로드합니다. 가속도를 다시 30으로 나누지 않습니다.
+새 schema 2는 저장된 60차원 x를 사용하고, schema 1의 48차원 x는 저장된 gyro를 중간에 삽입해 60차원으로 만듭니다.
+두 형식을 섞어 사용할 수 있으며 원본 파일은 변경하지 않습니다.
+`rotation_randomize`는 x의 회전행렬과 sensor-local gyro에 일관된 부착 증강을 적용하며,
+위치·방향 target에는 위의 동일한 yaw 정규화를 적용합니다.
 `imu_noise`, `mocap_noise`가 켜져 있으면 이후 각각 입력·loss용 target에 Gaussian 노이즈를 적용합니다.
 
 ```text
-x = [4 IMU 가속도 12값 / 30, 4 IMU 회전행렬 36값]  → [T,48]
+x = [4 IMU 가속도 12값 / acc_divisor,
+     4 IMU sensor-local 각속도 12값 (rad/s),
+     4 IMU 회전행렬 36값]                         → [T,60]
+acc_divisor 기본값 = 30 (NPZ의 feature_acc_divisor 사용)
 IMU 순서 = LThigh, RThigh, LShank, RShank
 y (NPZ 원본) = Pelvis 위치를 뺀 segment XYZ         → [T,3J]
 target (학습/평가) = y를 프레임별 yaw 정규화         → [T,J,3]
+orientation target = A_yaw @ R(mocap_quat xyzw)   → [T,J,3,3]
 ```
 
 기본 T=50, J=15지만 실제 shape, sampling rate, segment 순서와 전처리 설정은 파일에서 읽습니다.
@@ -482,10 +528,11 @@ target (학습/평가) = y를 프레임별 yaw 정규화         → [T,J,3]
 첫 파일과 이후 읽는 각 파일에서 shape, finite 값, Pelvis=0, uniform time, metadata 등을 검사합니다.
 학습 스키마를 checkpoint에 저장하고 테스트 데이터와 비교해 잘못된 순서/설정을 거부합니다.
 
-필수 필드는 `x`, `y`, `time_ns`, `imu_names`, `segment_names`, `sample_rate_hz`,
-`metadata_json`이며 현재 `dataset_forming`의 schema_version 1을 지원합니다.
-`imu_valid`, `mocap_valid`가 있으면 모두 true여야 합니다. 선택 항목 gyro와 mocap quaternion의
-NaN이나 false mask는 이 모델의 입력/target에 쓰이지 않습니다.
+필수 필드는 `x`, `y`, `time_ns`, `imu_names`, `segment_names`, `sample_rate_hz`, `metadata_json`,
+`gyro`, `gyro_valid`, `mocap_quat`, `mocap_orientation_valid`이며 schema_version 1/2를 지원합니다.
+`gyro_valid`와, 존재하는 경우 `imu_valid`/`mocap_valid`는 모두 true여야 합니다.
+무효 gyro가 포함된 기존 window는 현재 `dataset_forming`으로 다시 생성해야 합니다.
+Mocap quaternion은 유효 mask가 true인 항목만 정규화해 사용하며, 무효 항목은 방향 loss/평가에서 제외합니다.
 
 데이터에 기록된 IMU reference↔mocap calibration, 중력 및 시간 지연 보정 상태를 그대로
 따릅니다. 이 패키지가 미보정 데이터를 자동으로 보정하지 않습니다.
@@ -509,6 +556,9 @@ python -m pytest -q
 
 [IMUPoser, CHI 2023, §4.1](https://arxiv.org/html/2304.12518v1)의 FC embedding과
 BiLSTM 기반 시계열 회귀 아이디어를 참고했습니다. 해당 논문의 코드·가중치·유틸리티를
-편입하지 않고 PyTorch 기본 모듈로 새로 작성했습니다. 입력은 자체 NPZ, 출력은 segment XYZ이며,
+편입하지 않고 PyTorch 기본 모듈로 새로 작성했습니다. 입력은 자체 NPZ, 출력은 segment XYZ와 방향이며,
 원 논문의 SMPL 회전 출력·FK·회전 보정·사전학습 파이프라인을 재현한 모델은 아닙니다.
 논문의 성능 수치를 이 구현의 성능으로 간주하지 않습니다.
+
+회전 출력은 [Zhou et al., CVPR 2019, On the Continuity of Rotation Representations in Neural Networks](https://arxiv.org/abs/1812.07035)의
+6D 표현을 참고하여 독립 구현했습니다. 특정 축 방향으로 수렴할지와 실제 오차는 수집 데이터로 검증해야 합니다.

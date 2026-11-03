@@ -17,6 +17,8 @@
   "seed": 42,
   "save_predictions": false,
   "visualize": true,
+  "visualize_orientation": true,
+  "orientation_arrow_length_m": 0.06,
   "visualization_output": "../runs/test_trial/overlay.mp4",
   "visualize_max_frames": 500,
   "visualize_max_sequences": 5,

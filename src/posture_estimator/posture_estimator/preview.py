@@ -4,6 +4,8 @@ import json
 
 import numpy as np
 
+from .rotations import project_to_so3
+
 
 def _source(metadata):
     return (metadata.get("source_bag"), metadata.get("source_fingerprint"), metadata.get("group"))
@@ -20,6 +22,7 @@ class PreviewCollector:
         self.max_frames = max_frames
         self.frames = {}
         self.head_frames = {}
+        self.orientation_frames = {}
         self.metadata = dataset.read_window(first_index)["metadata"] if metadata is None else metadata
         self.source = _source(self.metadata)
 
@@ -31,8 +34,12 @@ class PreviewCollector:
             if _source(metadata) == self.source:
                 self.add_window(prediction, target, time_ns)
 
-    def add_window(self, prediction, target, time_ns, head_prediction=None):
-        for stamp, predicted, actual in zip(time_ns, prediction, target):
+    def add_window(self, prediction, target, time_ns, head_prediction=None, *,
+                   prediction_orientation=None, target_orientation=None, orientation_valid=None):
+        supplied = [value is not None for value in (prediction_orientation, target_orientation, orientation_valid)]
+        if any(supplied) and not all(supplied):
+            raise ValueError("Preview needs predicted/target orientations and validity together")
+        for frame, (stamp, predicted, actual) in enumerate(zip(time_ns, prediction, target)):
             stamp = int(stamp)
             if stamp in self.frames:
                 stored = self.frames[stamp]
@@ -42,6 +49,16 @@ class PreviewCollector:
                 stored[2] += 1
             elif len(self.frames) < self.max_frames:
                 self.frames[stamp] = [actual.copy(), predicted.astype(np.float64), 1]
+            if stamp in self.frames and prediction_orientation is not None:
+                gt, pred, valid = target_orientation[frame], prediction_orientation[frame], orientation_valid[frame]
+                if stamp in self.orientation_frames:
+                    stored = self.orientation_frames[stamp]
+                    if not np.array_equal(stored[1], valid) or not np.allclose(stored[0][valid], gt[valid], rtol=0, atol=1e-6):
+                        raise ValueError("Overlapping preview windows disagree on GT orientation")
+                    stored[2] += pred
+                    stored[3] += 1
+                else:
+                    self.orientation_frames[stamp] = [gt.copy(), valid.copy(), pred.astype(np.float64), 1]
             if stamp in self.frames and head_prediction is not None:
                 probabilities = np.asarray(head_prediction["balance_probabilities"], dtype=np.float64)
                 energy = float(head_prediction["energy"])
@@ -52,6 +69,18 @@ class PreviewCollector:
                     stored[2] += 1
                 else:
                     self.head_frames[stamp] = [probabilities.copy(), energy, 1]
+
+    def orientation_arrays(self):
+        if not self.orientation_frames:
+            return {}
+        if self.orientation_frames.keys() != self.frames.keys():
+            raise ValueError("Preview orientations are missing for some pose frames")
+        values = [self.orientation_frames[stamp] for stamp in sorted(self.frames)]
+        return {
+            "target_orientation": np.stack([value[0] for value in values]),
+            "orientation_valid": np.stack([value[1] for value in values]),
+            "prediction_orientation": project_to_so3(np.stack([value[2] / value[3] for value in values])),
+        }
 
     def head_arrays(self):
         """Window predictions averaged over the same timestamps as the pose clip."""
@@ -91,7 +120,8 @@ class MultiPreviewCollector:
         self.max_sequences = max_sequences
         self.clips = {}
 
-    def update(self, indices, predictions, targets, timestamps, head_predictions=None):
+    def update(self, indices, predictions, targets, timestamps, head_predictions=None, *,
+               prediction_orientation=None, target_orientation=None, orientation_valid=None):
         for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
             directory = self.dataset.paths[index].parent
             metadata = self.dataset.read_window(index)["metadata"]
@@ -106,4 +136,7 @@ class MultiPreviewCollector:
             if directory == clip.directory and _source(metadata) == clip.source:
                 heads = ({key: head_predictions[key][row] for key in ("balance_probabilities", "energy")}
                          if head_predictions is not None else None)
-                clip.add_window(prediction, target, time_ns, heads)
+                rotations = ({} if prediction_orientation is None else {
+                    "prediction_orientation": prediction_orientation[row],
+                    "target_orientation": target_orientation[row], "orientation_valid": orientation_valid[row]})
+                clip.add_window(prediction, target, time_ns, heads, **rotations)

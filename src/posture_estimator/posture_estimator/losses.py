@@ -1,4 +1,4 @@
-"""Position regression and optional supervised temporal-velocity loss."""
+"""Position/rotation supervision, optional temporal velocity, and auxiliary tasks."""
 
 import math
 
@@ -52,16 +52,30 @@ class MultiTaskLoss(PoseLoss):
     """
 
     def __init__(self, root_index, sample_rate_hz, velocity_weight=0.0, *,
-                 pose_weight=1.0, balance_weight=0.01, energy_weight=0.1):
+                 pose_weight=1.0, balance_weight=0.01, energy_weight=0.1, orientation_weight=0.01):
         super().__init__(root_index, sample_rate_hz, velocity_weight)
         for name, value in (("pose_weight", pose_weight), ("balance_weight", balance_weight),
-                            ("energy_weight", energy_weight)):
+                            ("energy_weight", energy_weight), ("orientation_weight", orientation_weight)):
             if not math.isfinite(value) or value < 0 or (name == "pose_weight" and value == 0):
                 raise ValueError(f"Invalid {name}")
             setattr(self, name, value)
 
-    def forward(self, outputs, target, balance_target, energy_target, energy_mask):
+    def forward(self, outputs, target, balance_target, energy_target, energy_mask, *,
+                orientation_target=None, orientation_valid=None):
         losses = super().forward(outputs["pose"], target)
+        orientation = losses["total"].new_zeros(())
+        if "orientation" in outputs:
+            predicted = outputs["orientation"]
+            if (orientation_target is None or orientation_valid is None
+                    or predicted.shape != (*target.shape[:-1], 3, 3)
+                    or orientation_target.shape != predicted.shape
+                    or orientation_valid.shape != target.shape[:-1]
+                    or orientation_valid.dtype != torch.bool):
+                raise ValueError("Orientation supervision needs [B,T,J,3,3] rotations and [B,T,J] boolean mask")
+            if orientation_valid.any().item():
+                # Chordal SO(3) loss avoids acos gradients at zero/pi and q/-q ambiguity.
+                orientation = (predicted[orientation_valid] - orientation_target[orientation_valid]).square().mean()
+        pose_loss = losses["total"] + self.orientation_weight * orientation
         batch_size = target.shape[0]
         if (outputs["balance_logits"].shape != (batch_size, 3) or outputs["energy"].shape != (batch_size,)
                 or any(value.shape != (batch_size,) for value in (balance_target, energy_target, energy_mask))):
@@ -77,9 +91,10 @@ class MultiTaskLoss(PoseLoss):
             balance = F.cross_entropy(outputs["balance_logits"][balance_mask], balance_target[balance_mask])
         if energy_mask.any().item():
             energy = ((outputs["energy"][energy_mask] - energy_target[energy_mask]) / 100.0).square().mean()
-        total = self.pose_weight * losses["total"]
+        total = self.pose_weight * pose_loss
         if self.balance_weight and balance_mask.any().item():
             total = total + self.balance_weight * balance
         if self.energy_weight and energy_mask.any().item():
             total = total + self.energy_weight * energy
-        return {**losses, "pose": losses["total"], "balance": balance, "energy": energy, "total": total}
+        return {**losses, "pose": pose_loss, "orientation": orientation,
+                "balance": balance, "energy": energy, "total": total}

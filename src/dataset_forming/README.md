@@ -134,16 +134,17 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 - `time_source: header`는 acquisition clock이 동기화된 것을 확인했을 때 사용합니다.
   이 모드에서 0/역행 timestamp는 오류입니다. stream별 혼합 fallback은 하지 않습니다.
 - `imu_time_offset_seconds`, `mocap_time_offset_seconds`는 해당 시간에 **더하는** 보정값입니다.
-- 가속도/위치는 선형 보간, orientation은 정규화된 quaternion의 shortest-path SLERP입니다.
+- 가속도/각속도/위치는 선형 보간, orientation은 정규화된 quaternion의 shortest-path SLERP입니다.
   시간 밖으로 외삽하지 않고, 동일 시각의 중복 메시지는 마지막 값을 사용합니다.
 - `max_gap_seconds` 기본 0.1초. 긴 gap이나 NaN/무효 quaternion을 가로지르는 값은 무효입니다.
   기본적으로 IMU 가속도/orientation/gyro의 covariance `-1` 표시는 무시하고 실제 수치로
   검사합니다. covariance 표시를 따르려면 JSON 설정에서 `ignore_imu_covariance: false`로 바꿉니다.
-- 4 IMU와 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 끊긴 유효 구간을
+- 4 IMU의 가속도·각속도·orientation과 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 끊긴 유효 구간을
   이어 붙이지 않으며, 남은 프레임이 window 길이보다 적은 시작점에는 padding하지 않습니다. 임계값을 크게 바꾸면
   긴 dropout을 가짜 움직임으로 메울 수 있으므로 gap 보고서를 먼저 확인합니다.
 - mocap quaternion은 보존하지만 XYZ target의 필수 조건은 아닙니다. 무효 rotation은
-  `mocap_orientation_valid`로 표시합니다. gyro도 입력에 쓰지 않고 별도 mask로 보존합니다.
+  `mocap_orientation_valid`로 표시합니다. `posture_estimator`는 이 mask가 true인 방향 GT만 학습합니다.
+  gyro는 schema 2부터 필수 입력이며, 무효 gyro를 포함한 window는 저장하지 않습니다.
 - 한 stream의 frame_id 변경, mocap segment 사이의 frame_id 불일치는 해당 그룹을 제외합니다.
   TF 자동 추론/적용은 하지 않습니다. 같은 frame 문자열이 실제 calibration을 증명하지는 않습니다.
 - 기본 mocap 위치 단위는 기존 visualizer 설정과 같은 mm이며 m로 변환합니다. 실제 센서 단위를
@@ -186,6 +187,7 @@ mocap 위치의 유효성 검사는 유지합니다. 측정 정확도나 시간 
 `acc_sensor`는 ROS Imu의 sensor-local 가속도에 `imu_acc_scale_to_mps2`(기본 1)를 곱한 값입니다.
 `imu_quat`는 ROS `xyzw` 순서의 sensor → IMU reference 회전을 가정합니다.
 `ori = C @ R(imu_quat)`, `acc = ori @ acc_sensor + gravity_vector`를 사용합니다.
+각속도 `gyro`는 sensor-local rad/s를 유지하며, 공통 reference 회전 `C`를 적용하지 않습니다.
 
 - 기본 `C`는 적용하지 않습니다(`imu_reference_to_mocap: null`). 출력 frame은 `imu_reference`로
   명시하며 mocap과 공통 frame으로 보정되었다고 간주하지 않습니다. 네 IMU의 reference도 공통이어야 합니다.
@@ -205,16 +207,17 @@ mocap 위치의 유효성 검사는 유지합니다. 측정 정확도나 시간 
 ## NPZ 계약
 
 `np.load(path, allow_pickle=False)`로 읽습니다. 모든 배열은 numeric/bool/unicode이며
-pickle object는 없습니다. `T=50`, `J=15`가 기본입니다.
+pickle object는 없습니다. `T=50`, `J=15`가 기본이며 현재 schema_version은 **2**입니다.
+Schema 1의 48차원 x는 현재 `posture_estimator`에서 별도 저장된 gyro를 추가해 60차원으로 읽을 수 있습니다.
 
 | key | shape / dtype | 내용 |
 |---|---|---|
-| `x` | `[T,48]` float32 | 4개 acc/30의 12값, 이어서 4개 회전행렬의 36값 |
+| `x` | `[T,60]` float32 | acc/feature_acc_divisor 12값, sensor-local gyro 12값, 회전행렬 36값 순서 |
 | `y` | `[T,J*3]` float32 | Pelvis 원점을 뺀 segment XYZ, meter |
 | `acc`, `ori` | `[T,4,3]`, `[T,4,3,3]` float32 | feature 생성에 사용된 입력 |
 | `acc_sensor`, `imu_quat` | `[T,4,3]`, `[T,4,4]` float32 | resample된 sensor 가속도와 원 reference quaternion |
-| `gyro`, `gyro_valid` | `[T,4,3]`, `[T,4]` | 각속도 및 유효 mask |
-| `mocap_pos`, `mocap_quat` | `[T,J,3]`, `[T,J,4]` float32 | 측정 원점 위치 및 orientation |
+| `gyro`, `gyro_valid` | `[T,4,3]`, `[T,4]` | sensor-local rad/s 및 유효 mask; 저장 window는 모두 true |
+| `mocap_pos`, `mocap_quat` | `[T,J,3]`, `[T,J,4]` float32 | 측정 원점 위치 및 xyzw orientation |
 | `pose`, `root_pos` | `[T,J,3]`, `[T,3]` float32 | root-relative target, 원 Pelvis 위치 |
 | `imu_valid`, `mocap_valid` | `[T,4]`, `[T,J]` bool | 저장된 window에서는 모두 true |
 | `mocap_orientation_valid` | `[T,J]` bool | orientation 유효 여부 |
@@ -226,6 +229,9 @@ pickle object는 없습니다. `T=50`, `J=15`가 기본입니다.
 `mocap_pos`는 해부학적 관절 중심이 아닌 segment 원점입니다. 따라서 `y`로 학습한 모델은
 해당 원점의 자세를 예측합니다. 관절 중심 GT가 필요하면 upstream anatomical model을
 사용한 별도 변환이 필요하며, 이름만 바꿔 관절 정답으로 취급하지 않습니다.
+`mocap_quat`는 원 mocap quaternion을 보간하여 보존합니다. `posture_estimator`에서 방향까지
+학습하려면 이 값이 segment 로컬 → mocap/world 회전이어야 하며, 부모 기준 상대 회전이면
+upstream에서 world 기준으로 바꿔야 합니다.
 
 ```python
 import json
@@ -233,7 +239,7 @@ import numpy as np
 import torch
 
 with np.load('dataset/example.npz', allow_pickle=False) as data:
-    x = torch.from_numpy(data['x'].copy())  # [50, 48]
+    x = torch.from_numpy(data['x'].copy())  # [50, 60]
     y = torch.from_numpy(data['y'].copy())  # [50, 45]
     metadata = json.loads(str(data['metadata_json']))
 ```

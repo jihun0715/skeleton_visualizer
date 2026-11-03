@@ -1,7 +1,7 @@
 """Paper-inspired temporal encoder, independently implemented with PyTorch.
 
 IMUPoser (Mollyn et al., CHI 2023), Section 4.1, motivates the FC/BiLSTM
-encoder. This model directly regresses segment XYZ, without SMPL or any
+encoder. This model regresses segment XYZ and 6D rotations, without SMPL or any
 IMUPoser source, weights, rotation refinement, or forward-kinematics module.
 """
 
@@ -9,11 +9,30 @@ from dataclasses import asdict, dataclass
 
 import torch
 from torch import nn
+from torch.nn import functional as F
+
+
+def rotation_6d_to_matrix(value):
+    """Orthonormalize two predicted columns; deterministic fallbacks at degeneracy."""
+    first, second = value[..., :3], value[..., 3:]
+    norm = first.norm(dim=-1, keepdim=True)
+    first = torch.where(norm > 1e-6, first / norm.clamp_min(1e-6),
+                        first.new_tensor([1., 0., 0.]))
+    # Cross products implement Gram-Schmidt without subtracting nearly equal
+    # vectors. Recompute both remaining columns to retain orthogonality in fp32.
+    third = torch.linalg.cross(first, second, dim=-1)
+    norm = third.norm(dim=-1, keepdim=True)
+    basis = F.one_hot(first.abs().argmin(-1), num_classes=3).to(value.dtype)
+    fallback = F.normalize(torch.linalg.cross(first, basis, dim=-1), dim=-1, eps=1e-6)
+    third = torch.where(norm > 1e-6, third / norm.clamp_min(1e-6), fallback)
+    second = F.normalize(torch.linalg.cross(third, first, dim=-1), dim=-1, eps=1e-6)
+    third = F.normalize(torch.linalg.cross(first, second, dim=-1), dim=-1, eps=1e-6)
+    return torch.stack((first, second, third), dim=-1)
 
 
 @dataclass(frozen=True)
 class ModelConfig:
-    input_dim: int = 48
+    input_dim: int = 60
     num_segments: int = 15
     root_index: int = 0
     embedding_size: int = 512
@@ -67,7 +86,11 @@ class PoseEstimator(nn.Module):
         super().__init__()
         self.config = config
         self.backbone = TemporalBackbone(config)
-        self.pose_head = nn.Linear(self.backbone.output_dim, (config.num_segments - 1) * 3)
+        self.position_dim = (config.num_segments - 1) * 3
+        self.pose_head = nn.Linear(self.backbone.output_dim, self.position_dim + config.num_segments * 6)
+        with torch.no_grad():
+            self.pose_head.bias[self.position_dim:].copy_(
+                self.pose_head.bias.new_tensor([1., 0., 0., 0., 1., 0.]).repeat(config.num_segments))
         self.balance_head = nn.Linear(self.backbone.output_dim, 3)
         self.energy_head = nn.Linear(self.backbone.output_dim, 1)
         self.register_buffer(
@@ -82,11 +105,14 @@ class PoseEstimator(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> dict[str, torch.Tensor]:
         features = self.forward_features(inputs)
-        nonroot = self.pose_head(features).reshape(*inputs.shape[:2], -1, 3)
+        pose_output = self.pose_head(features)
+        nonroot = pose_output[..., :self.position_dim].reshape(*inputs.shape[:2], -1, 3)
+        rotation_6d = pose_output[..., self.position_dim:].reshape(*inputs.shape[:2], self.config.num_segments, 6)
         pose = nonroot.new_zeros((*inputs.shape[:2], self.config.num_segments, 3))
         pooled = features.mean(dim=1)
         return {
             "pose": pose.index_copy(2, self.nonroot_indices, nonroot),
+            "orientation": rotation_6d_to_matrix(rotation_6d),
             "balance_logits": self.balance_head(pooled),
             "energy": 100.0 * torch.sigmoid(self.energy_head(pooled).squeeze(-1)),
         }

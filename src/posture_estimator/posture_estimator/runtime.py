@@ -18,6 +18,7 @@ from .losses import MultiTaskLoss
 from .model import ModelConfig, PoseEstimator
 from .noise import NoiseConfig, apply_energy_label_noise, apply_window_noise
 from .transforms import TARGET_TRANSFORM, randomize_imu_rotations
+from .rotations import OrientationMetrics
 
 
 def seed_everything(seed: int):
@@ -63,6 +64,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
     training = optimizer is not None
     model.train(training)
     metrics = PoseMetrics(loader.dataset.schema["segment_names"], loader.dataset.schema["root_index"])
+    orientation_metrics = OrientationMetrics(metrics.names)
+    orientation_sum, orientation_count = 0.0, 0
+    saw_orientation = False
     multitask = isinstance(criterion, MultiTaskLoss)
     task_metrics = TaskMetrics() if multitask else None
     noise_config = noise_config if noise_config is not None else NoiseConfig()
@@ -119,7 +123,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                         std=energy_noise_std, seed=noise_seed,
                     ))
                 losses = criterion(outputs, supervision, batch["balance_target"].to(device),
-                                   energy_supervision.to(device), batch["energy_mask"].to(device))
+                                   energy_supervision.to(device), batch["energy_mask"].to(device),
+                                   orientation_target=batch["orientation"].to(device),
+                                   orientation_valid=batch["orientation_valid"].to(device))
             else:
                 losses = criterion(prediction, supervision)
             if not torch.isfinite(losses["total"]).item():
@@ -143,10 +149,21 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                                     outputs["energy"].detach().cpu().numpy(), batch["balance_target"].numpy(),
                                     clean_energy.numpy(), batch["energy_mask"].numpy())
             metrics.update(prediction, target)
+            if isinstance(outputs, dict) and "orientation" in outputs:
+                saw_orientation = True
+                orientation_metrics.update(outputs["orientation"].detach().cpu().numpy(),
+                                           batch["orientation"].numpy(), batch["orientation_valid"].numpy())
+                if multitask:
+                    valid_count = int(batch["orientation_valid"].sum().item())
+                    orientation_count += valid_count
+                    orientation_sum += losses["orientation"].detach().item() * valid_count
             if noisy_metrics is not None:
                 noisy_metrics.update(prediction, supervision)
             postfix = {"pose_loss": f"{totals['total'] / count:.6f}",
                        "mm": f"{metrics.compute()['mpjpe_mm']:.1f}"}
+            angle = orientation_metrics.compute()["orientation_error_deg"]
+            if angle is not None:
+                postfix["rot_deg"] = f"{angle:.1f}"
             if multitask:
                 task_result = task_metrics.compute()
                 if task_result["balance_accuracy"] is not None:
@@ -158,6 +175,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                 # Preserve clean GT for timestamp merging and visual comparison.
                 # Expose the actual loss target separately for optional export.
                 callback_batch = {**batch, "noisy_target": loss_target} if noise_config.mocap_noise else batch
+                if isinstance(outputs, dict) and "orientation" in outputs:
+                    callback_batch = {**callback_batch,
+                                      "pred_orientation": outputs["orientation"].detach().cpu().numpy()}
                 if multitask:
                     callback_batch = {**callback_batch, "energy_loss_target": energy_supervision,
                                       "head_predictions": {
@@ -167,10 +187,15 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                                       }}
                 callback(callback_batch, prediction.detach().cpu().numpy())
     result = metrics.compute()
+    result.update(orientation_metrics.compute())
     result.update({f"loss_{key}": value / count for key, value in totals.items()})
     if multitask:
-        result["loss_pose"] = result["loss_total"]
-        result["loss_total"] *= criterion.pose_weight
+        if training and saw_orientation and criterion.orientation_weight and not orientation_count:
+            raise ValueError("No valid mocap orientation targets in this training epoch. Check mocap_quat/mocap_orientation_valid.")
+        result["loss_orientation"] = orientation_sum / orientation_count if orientation_count else None
+        result["loss_pose"] = (result["loss_position"] + criterion.velocity_weight * result["loss_velocity"]
+                               + criterion.orientation_weight * (result["loss_orientation"] or 0.0))
+        result["loss_total"] = criterion.pose_weight * result["loss_pose"]
         for key in auxiliary_totals:
             value = auxiliary_totals[key] / auxiliary_counts[key] if auxiliary_counts[key] else None
             result[f"loss_{key}"] = value
@@ -230,11 +255,13 @@ def load_checkpoint(path: Path):
     required = {"format_version", "model_config", "model_state", "schema", "train_config", "epoch"}
     if not isinstance(checkpoint, dict) or required - checkpoint.keys():
         raise ValueError("Not a posture_estimator checkpoint")
-    if checkpoint["format_version"] == 1:
-        raise ValueError("This is a pose-only checkpoint. Multi-head models need a new training run "
+    if checkpoint["format_version"] in (1, 2):
+        raise ValueError("This is an older 48-channel/pose-only checkpoint. 60-channel position+orientation models need a new training run "
                          "with resume=null and an empty output directory.")
-    if checkpoint["format_version"] != 2:
+    if checkpoint["format_version"] != 3:
         raise ValueError("Unsupported checkpoint format version")
+    if checkpoint["schema"].get("input_dim") != 60 or checkpoint["model_config"].get("input_dim") != 60:
+        raise ValueError("Checkpoint must use the 60-channel acceleration/gyro/orientation input")
     if checkpoint["schema"].get("target_transform") != TARGET_TRANSFORM:
         raise ValueError(
             "Checkpoint targets are not compatible with pelvis/thigh yaw normalization. "

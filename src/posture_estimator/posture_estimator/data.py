@@ -10,11 +10,10 @@ from typing import Sequence
 import zipfile
 
 import numpy as np
-import torch
-from torch.utils.data import Dataset
 
 from .transforms import TARGET_TRANSFORM, normalize_pose_yaw
 from .labels import label_from_path, summarize_labels
+from .rotations import quaternion_matrices
 
 
 IMU_NAMES = ("LThigh", "RThigh", "LShank", "RShank")
@@ -130,18 +129,19 @@ def _feature_config(metadata: dict, config: dict) -> dict:
 def _load_window(path: Path) -> tuple[dict, dict]:
     try:
         with np.load(path, allow_pickle=False) as data:
-            required = {"x", "y", "time_ns", "imu_names", "segment_names", "sample_rate_hz", "metadata_json"}
+            required = {"x", "y", "time_ns", "imu_names", "segment_names", "sample_rate_hz", "metadata_json",
+                        "gyro", "gyro_valid", "mocap_quat", "mocap_orientation_valid"}
             missing = required - set(data.files)
             if missing:
-                raise ValueError(f"missing NPZ fields {sorted(missing)}.")
+                raise ValueError(f"missing NPZ fields {sorted(missing)}; regenerate with dataset_forming.")
             raw_metadata = data["metadata_json"]
             if raw_metadata.shape != () or raw_metadata.dtype.kind != "U":
                 raise ValueError("metadata_json must be a Unicode scalar containing a JSON object.")
             metadata = json.loads(raw_metadata.item(), parse_constant=_reject_json_constant)
             if not isinstance(metadata, dict) or not isinstance(metadata.get("config"), dict):
                 raise ValueError("metadata_json and metadata_json.config must be JSON objects.")
-            if type(metadata.get("schema_version")) is not int or metadata["schema_version"] != 1:
-                raise ValueError("unsupported dataset schema_version; expected dataset_forming schema 1.")
+            if type(metadata.get("schema_version")) is not int or metadata["schema_version"] not in (1, 2):
+                raise ValueError("unsupported dataset schema_version; expected dataset_forming schema 1 or 2.")
             config = metadata["config"]
             imu_names = _names(data["imu_names"], "imu_names")
             if imu_names != list(IMU_NAMES):
@@ -163,7 +163,13 @@ def _load_window(path: Path) -> tuple[dict, dict]:
             frames = round(frames_float)
             if frames < 2 or not math.isclose(frames_float, frames, rel_tol=0.0, abs_tol=1e-8):
                 raise ValueError("sample_rate_hz * window_seconds must be an integer of at least 2 frames.")
-            x = _finite_float(data["x"], (frames, 48), "x")
+            stored_dim = 48 if metadata["schema_version"] == 1 else 60
+            x = _finite_float(data["x"], (frames, stored_dim), "x")
+            gyro = _finite_float(data["gyro"], (frames, 4, 3), "gyro").reshape(frames, 12)
+            if stored_dim == 48:
+                x = np.concatenate((x[:, :12], gyro, x[:, 12:]), axis=1)
+            elif not np.allclose(x[:, 12:24], gyro, rtol=1e-6, atol=1e-7):
+                raise ValueError("x gyro channels disagree with sensor-frame gyro in rad/s")
             y = _finite_float(data["y"], (frames, len(segments) * 3), "y").reshape(frames, len(segments), 3)
             root_index = segments.index("Pelvis")
             if not np.allclose(y[:, root_index], 0.0, rtol=0.0, atol=1e-6):
@@ -185,23 +191,34 @@ def _load_window(path: Path) -> tuple[dict, dict]:
                 raise ValueError("metadata_json.start_ns does not match time_ns[0].")
             for key, count, required_valid in (
                 ("imu_valid", 4, True), ("mocap_valid", len(segments), True),
-                ("gyro_valid", 4, False), ("mocap_orientation_valid", len(segments), False),
+                ("gyro_valid", 4, True), ("mocap_orientation_valid", len(segments), False),
             ):
                 if key in data:
                     mask = data[key]
                     if mask.dtype != np.dtype("bool") or mask.shape != (frames, count):
                         raise ValueError(f"{key} must be a boolean array with shape ({frames}, {count}).")
                     if required_valid and not mask.all():
-                        raise ValueError(f"{key} contains invalid frames; only fully valid windows are supported.")
+                        raise ValueError(f"{key} contains invalid frames; regenerate with the current dataset_forming.")
+            orientation_valid = data["mocap_orientation_valid"].copy()
+            quaternion = data["mocap_quat"]
+            if quaternion.shape != (frames, len(segments), 4) or quaternion.dtype.kind != "f":
+                raise ValueError("mocap_quat must be floating [T,J,4] xyzw")
+            orientation = quaternion_matrices(quaternion, orientation_valid)
             schema = {
-                "schema_version": 1, "input_dim": 48,
+                "schema_version": 2, "input_dim": 60,
+                "input_layout": "reference_acceleration[12]/acc_divisor,sensor_gyro_rad_s[12],orientation_matrix[36]",
+                "orientation_target": "segment-to-normalized-frame rotation matrices; quaternion source xyzw",
                 "imu_names": imu_names, "segment_names": segments,
                 "sample_rate_hz": rate, "window_frames": frames,
                 "root_index": root_index, "feature_config": _feature_config(metadata, config),
                 "target_transform": copy.deepcopy(TARGET_TRANSFORM),
             }
-            y = normalize_pose_yaw(y, segments)
-            return {"x": x, "y": y, "time_ns": time_ns.copy(), "metadata": metadata}, schema
+            y, yaw = normalize_pose_yaw(y, segments, return_transform=True)
+            orientation = np.einsum('tij,tsjk->tsik', yaw, orientation).astype(np.float32)
+            orientation[~orientation_valid] = np.eye(3, dtype=np.float32)
+            return {"x": x, "y": y, "orientation": orientation,
+                    "orientation_valid": orientation_valid,
+                    "time_ns": time_ns.copy(), "metadata": metadata}, schema
     except (OSError, ValueError, KeyError, TypeError, OverflowError, EOFError, zipfile.BadZipFile) as error:
         raise ValueError(f"{path}: {error}") from error
 
@@ -215,7 +232,7 @@ def _check_schema(actual: dict, expected: dict, path: Path) -> None:
             )
 
 
-class WindowDataset(Dataset):
+class WindowDataset:
     """Lazily validate and read windows, checking only the first file at startup."""
 
     def __init__(self, paths: Sequence[Path], expected_schema: dict | None = None):
@@ -234,17 +251,21 @@ class WindowDataset(Dataset):
         return len(self.paths)
 
     def read_window(self, index: int) -> dict:
-        """Return NumPy x/y/time_ns plus metadata; optional unused arrays are not loaded."""
+        """Return NumPy features, positions, rotations/mask, timestamps and metadata."""
         window, schema = _load_window(self.paths[index])
         _check_schema(schema, self.schema, self.paths[index])
         return window
 
     def __getitem__(self, index: int) -> dict:
+        import torch
+
         window = self.read_window(index)
         label = self.labels[index]
         return {
             "x": torch.from_numpy(window["x"]),
             "y": torch.from_numpy(window["y"]),
+            "orientation": torch.from_numpy(window["orientation"]),
+            "orientation_valid": torch.from_numpy(window["orientation_valid"]),
             "time_ns": torch.from_numpy(window["time_ns"]),
             "index": index,
             "task": label.task,

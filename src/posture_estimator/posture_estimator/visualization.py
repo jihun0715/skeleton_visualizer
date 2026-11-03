@@ -10,11 +10,29 @@ import numpy as np
 
 from .skeleton import skeleton_edges
 from .labels import BALANCE_CLASSES
+from .rotations import angular_error_degrees
 
 
 GT_COLOR = "#2563eb"
 PREDICTION_COLOR = "#f97316"
 BALANCE_COLORS = {"left": "#7c3aed", "right": "#be185d", "balanced": "#047857"}
+
+
+def orientation_arrows(positions, rotations, valid, length):
+    """Thin line-arrow geometry for all three local axes; lengths X > Y > Z."""
+    positions, rotations = positions[valid], rotations[valid]
+    if not len(positions):
+        return np.empty((0, 2, 3))
+    axes = rotations.swapaxes(-1, -2)
+    lengths = length * np.array([1., 0.8, 0.6])
+    vectors = axes * lengths[None, :, None]
+    starts = np.broadcast_to(positions[:, None, :], vectors.shape)
+    tips = starts + vectors
+    side = np.roll(axes, 1, axis=1) * lengths[None, :, None] * 0.10
+    wings = tips - vectors * 0.23
+    return np.stack((np.stack((starts, tips), axis=-2),
+                     np.stack((tips, wings + side), axis=-2),
+                     np.stack((tips, wings - side), axis=-2)), axis=-3).reshape(-1, 2, 3)
 
 
 def _validate_sequences(
@@ -94,6 +112,11 @@ def visualize_sequence(
     show: bool = True,
     balance_probabilities: np.ndarray | None = None,
     energy: np.ndarray | None = None,
+    target_orientation: np.ndarray | None = None,
+    prediction_orientation: np.ndarray | None = None,
+    orientation_valid: np.ndarray | None = None,
+    show_orientation: bool = True,
+    orientation_arrow_length_m: float = 0.06,
 ) -> tuple[Any, Any | None]:
     """Overlay blue GT and orange predictions in 3D/front/side/top views.
 
@@ -111,6 +134,25 @@ def visualize_sequence(
     target, prediction, times, interval = _validate_sequences(
         target, prediction, segment_names, times, sample_rate_hz
     )
+    supplied = [value is not None for value in (target_orientation, prediction_orientation, orientation_valid)]
+    if any(supplied) and not all(supplied):
+        raise ValueError("Supply predicted/target orientations and their validity mask together")
+    if not np.isfinite(orientation_arrow_length_m) or orientation_arrow_length_m <= 0:
+        raise ValueError("orientation_arrow_length_m must be positive")
+    rotations_present = all(supplied)
+    if rotations_present:
+        target_orientation, prediction_orientation = np.asarray(target_orientation), np.asarray(prediction_orientation)
+        orientation_valid = np.asarray(orientation_valid)
+        shape = (*target.shape[:-1], 3, 3)
+        if (target_orientation.shape != shape or prediction_orientation.shape != shape
+                or orientation_valid.shape != target.shape[:-1] or orientation_valid.dtype != np.bool_):
+            raise ValueError("Orientations need [T,J,3,3] and a boolean [T,J] validity mask")
+        for rotations in (target_orientation[orientation_valid], prediction_orientation.reshape(-1, 3, 3)):
+            gram = np.einsum('...ji,...jk->...ik', rotations, rotations)
+            if (not np.isfinite(rotations).all() or not np.allclose(gram, np.eye(3), atol=1e-4)
+                    or not np.allclose(np.linalg.det(rotations), 1, atol=1e-4)):
+                raise ValueError("Visualization orientations must be proper rotation matrices")
+    draw_orientation = rotations_present and show_orientation
     if (balance_probabilities is None) != (energy is None):
         raise ValueError("Supply both balance_probabilities and energy for the head overlay.")
     if balance_probabilities is not None:
@@ -157,6 +199,8 @@ def visualize_sequence(
     lower, upper = points.min(axis=0), points.max(axis=0)
     center = (lower + upper) / 2
     half_width = max(float((upper - lower).max()) * 0.55, 0.05)
+    if draw_orientation:
+        half_width += orientation_arrow_length_m
     for index, setter in enumerate((axes.set_xlim3d, axes.set_ylim3d, axes.set_zlim3d)):
         setter(center[index] - half_width, center[index] + half_width)
     axes.set_box_aspect((1, 1, 1))
@@ -176,6 +220,12 @@ def visualize_sequence(
     # subsets without any edges and preserves the shared sequence-wide limits.
     axes.add_collection(gt_lines, autolim=False)
     axes.add_collection(predicted_lines, autolim=False)
+    orientation_lines = []
+    if draw_orientation:
+        for color in (GT_COLOR, PREDICTION_COLOR):
+            arrows = Line3DCollection([], colors=color, linewidths=0.65, alpha=0.95)
+            axes.add_collection(arrows, autolim=False)
+            orientation_lines.append(arrows)
     axes.legend(loc="upper left")
     # X is forward; the remaining horizontal axis is lateral. Projection only:
     # neither the 3D camera option nor these views transforms pose coordinates.
@@ -200,9 +250,16 @@ def visualize_sequence(
         view.add_collection(gt_edges, autolim=False)
         view.add_collection(pred_edges, autolim=False)
         projections.append((dimensions, gt_dots, pred_dots, gt_edges, pred_edges))
+        if draw_orientation:
+            for color in (GT_COLOR, PREDICTION_COLOR):
+                arrows = LineCollection([], colors=color, linewidths=0.65, alpha=0.95)
+                view.add_collection(arrows, autolim=False)
+                orientation_lines.append(arrows)
     figure.text(
         0.5, 0.025,
-        "Connected points are mocap segment origins, not anatomical joint centers.",
+        "Connected points: mocap segment origins." + (
+            "  Thin arrows: local X/Y/Z (long/medium/short); blue GT, orange prediction."
+            if draw_orientation else " Not anatomical joint centers."),
         ha="center", fontsize=9, color="#4b5563",
     )
     frame_count = len(target)
@@ -219,6 +276,17 @@ def visualize_sequence(
         gt_lines.set_segments(target[frame][edge_indices])
         predicted_lines.set_segments(prediction[frame][edge_indices])
         artists = [gt_points, predicted_points, gt_lines, predicted_lines, heading]
+        if draw_orientation:
+            gt_arrows = orientation_arrows(target[frame], target_orientation[frame],
+                                           orientation_valid[frame], orientation_arrow_length_m)
+            pred_arrows = orientation_arrows(prediction[frame], prediction_orientation[frame],
+                                             np.ones(len(segment_names), dtype=bool), orientation_arrow_length_m)
+            orientation_lines[0].set_segments(gt_arrows)
+            orientation_lines[1].set_segments(pred_arrows)
+            for i, (dimensions, *_) in enumerate(projections):
+                orientation_lines[2 + i*2].set_segments(gt_arrows[..., list(dimensions)])
+                orientation_lines[3 + i*2].set_segments(pred_arrows[..., list(dimensions)])
+            artists.extend(orientation_lines)
         if badges:
             probabilities = balance_probabilities[frame]
             choice = int(probabilities.argmax())
@@ -242,9 +310,13 @@ def visualize_sequence(
             np.linalg.norm(target[frame, error_indices] - prediction[frame, error_indices], axis=-1).mean() * 1000
             if error_indices else 0.0
         )
+        rotation_caption = ""
+        if rotations_present and orientation_valid[frame].any():
+            angle = angular_error_degrees(prediction_orientation[frame], target_orientation[frame])
+            rotation_caption = f" | Rotation error {angle[orientation_valid[frame]].mean():.1f} deg"
         heading.set_text(
             f"{title}\nFrame {frame + 1}/{frame_count} | t={times[frame] - times[0]:.3f} s | "
-            f"Mean origin error {mean_error_mm:.1f} mm",
+            f"Mean origin error {mean_error_mm:.1f} mm{rotation_caption}",
         )
         return tuple(artists)
 

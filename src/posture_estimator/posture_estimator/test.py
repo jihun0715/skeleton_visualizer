@@ -32,7 +32,7 @@ def evaluate(args):
     criterion = MultiTaskLoss(schema["root_index"], schema["sample_rate_hz"],
                              checkpoint["train_config"]["velocity_weight"],
                              **{key: checkpoint["train_config"][key]
-                                for key in ("pose_weight", "balance_weight", "energy_weight")})
+                                for key in ("pose_weight", "balance_weight", "energy_weight", "orientation_weight")})
     output = args.output.expanduser().resolve()
     if output.exists() and any(output.iterdir()):
         raise ValueError(f"Output directory is not empty: {output}. Change output in the test config.")
@@ -48,6 +48,9 @@ def evaluate(args):
         targets = batch["y"].numpy()
         timestamps = batch["time_ns"].numpy()
         heads = batch["head_predictions"]
+        rotations = {"prediction_orientation": batch["pred_orientation"],
+                     "target_orientation": batch["orientation"].numpy(),
+                     "orientation_valid": batch["orientation_valid"].numpy()}
         for row, index in enumerate(indices):
             label = dataset.labels[index]
             probabilities = heads["balance_probabilities"][row]
@@ -61,7 +64,7 @@ def evaluate(args):
                 "energy_prediction": float(heads["energy"][row]),
             })
         if preview:
-            preview.update(indices, predictions, targets, timestamps, head_predictions=heads)
+            preview.update(indices, predictions, targets, timestamps, head_predictions=heads, **rotations)
         if args.save_predictions:
             for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
                 source = dataset.paths[index]
@@ -69,6 +72,9 @@ def evaluate(args):
                 np.savez_compressed(
                     output / "predictions" / f"{index:08d}_{source.stem}.npz",
                     pred_pose=prediction, target_pose=target, time_ns=time_ns,
+                    pred_orientation=rotations["prediction_orientation"][row],
+                    target_orientation=rotations["target_orientation"][row],
+                    orientation_valid=rotations["orientation_valid"][row],
                     segment_names=np.asarray(schema["segment_names"]), source_file=np.asarray(str(source)),
                     target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
                     balance_logits=heads["balance_logits"][row],
@@ -98,6 +104,7 @@ def evaluate(args):
                    "train_labels": checkpoint.get("train_labels")})
     write_json(output / "metrics.json", result)
     print(json.dumps({key: result[key] for key in ("mpjpe_mm", "lower_body_mpjpe_mm", "coordinate_rmse_mm", "windows",
+                                                  "orientation_error_deg", "lower_body_orientation_error_deg", "orientation_valid_count",
                                                   "balance_accuracy", "balance_windows", "energy_mae", "energy_windows")}, indent=2))
     print(f"Metrics: {output / 'metrics.json'}")
     if preview:
@@ -107,6 +114,8 @@ def evaluate(args):
         manifest = export_visualizations(
             preview, schema, output, args.visualization_output, args.up_axis,
             result, checkpoint.get("history", []), checkpoint["epoch"],
+            show_orientation=args.visualize_orientation,
+            orientation_arrow_length_m=args.orientation_arrow_length_m,
         )
         print(f"Saved diagnostics for {len(manifest['clips'])} bags: {output / 'visualizations'}")
         if args.visualize:
@@ -114,7 +123,9 @@ def evaluate(args):
             first = next(iter(preview.clips.values()))
             target, prediction, times = first.arrays()
             visualize_sequence(target, prediction, schema["segment_names"], times=times,
-                               **first.head_arrays(),
+                               **first.head_arrays(), **first.orientation_arrays(),
+                               show_orientation=args.visualize_orientation,
+                               orientation_arrow_length_m=args.orientation_arrow_length_m,
                                sample_rate_hz=schema["sample_rate_hz"], up_axis=args.up_axis,
                                title=f"{first.directory.name}: pelvis-relative, yaw-normalized pose",
                                show=True)
