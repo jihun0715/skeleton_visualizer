@@ -72,6 +72,7 @@ soccer_ws/
 │   └── imu_visualizer_plan.md
 ├── scripts/
 │   ├── build.sh
+│   ├── convert_bags_to_humble.sh
 │   ├── start_skeleton_visualizer.sh
 │   └── start_imu_visualizer.sh
 └── src/
@@ -157,6 +158,48 @@ cd /path/to/soccer_ws
 [IMU package 문서](src/imu_visualizer/README.md)를 참고하십시오.
 
 ## rosbag 재생
+
+### Jazzy bag을 Humble용으로 일괄 변환
+
+`scripts/convert_bags_to_humble.sh`는 원본 옆에 `<bag이름>_humble` 복사본을 만듭니다.
+변환할 PC에서 처음 한 번 전용 Python 환경에 도구를 설치합니다.
+Ubuntu에서 venv 생성이 안 되면 `python3-venv` 패키지를 먼저 설치하세요.
+
+```bash
+./scripts/convert_bags_to_humble.sh --install
+```
+
+설치 경로는 `~/.venvs/rosbag-convert`입니다. `--install`은 설치/업데이트만 수행하며
+변환은 시작하지 않습니다. 일반 실행에서는 패키지를 자동 설치하지 않습니다.
+다른 venv를 쓰려면 `ROSBAG_CONVERT_VENV` 환경변수로 지정합니다.
+
+```bash
+# 변환 대상만 확인 (설치/변환 없음)
+./scripts/convert_bags_to_humble.sh --dry-run "$HOME/Documents/soccer_proj/Soccer_Mocap"
+
+# 상위 경로 아래의 모든 bag 변환
+./scripts/convert_bags_to_humble.sh "$HOME/Documents/soccer_proj/Soccer_Mocap"
+
+# bag 하나만 변환하는 것도 가능
+./scripts/convert_bags_to_humble.sh \
+  "$HOME/Documents/soccer_proj/Soccer_Mocap/accel-decel/10/rosbag2_2026_10_23-10_09_36"
+```
+
+경로를 생략하면 `~/Documents/soccer_proj/Soccer_Mocap`을 사용합니다.
+변환 옵션은 `--dst-storage sqlite3 --dst-version 8 --dst-typestore copy`이며,
+메시지 타입 정의를 유지하면서 Humble에서 읽을 수 있는 metadata/QoS 형식으로 저장합니다.
+`copy`는 메시지 정의 자체를 Humble 타입으로 바꾸는 옵션은 아닙니다.
+옵션은 [rosbags 공식 변환 도구](https://github.com/ternaris/rosbags/blob/master/src/rosbags/convert/cli.py)를 참고하세요.
+
+원본은 수정하지 않고, `*_humble` 아래는 검색에서 제외합니다. 기존 출력은 덮어쓰지 않고
+형식과 메시지 수를 확인한 후 건너뜁니다. 새 출력도 원본과 전체/토픽·타입별 메시지 수를
+비교합니다. 이 검증은 메타데이터 기준이며 메시지 내용의 바이트 단위 검사는 아닙니다.
+불완전한 출력은 표시만 하고 삭제하지 않습니다. 변환/검증 실패가 있어도 다음 bag을
+계속 처리하고, 마지막에 결과 요약과 종료 코드 1을 반환합니다.
+원본과 별도 복사본을 저장하므로 출력 데이터만큼 추가 디스크 공간이 필요합니다.
+
+실제 Humble 환경에서 `ros2 bag info /path/to/bag_humble`로 읽히는지 확인하고,
+visualizer의 `--bag`에는 이 `_humble` 경로를 지정하세요.
 
 ### 외부 재생 방식
 
