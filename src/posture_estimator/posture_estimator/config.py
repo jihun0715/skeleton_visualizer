@@ -1,4 +1,4 @@
-"""Read and validate train/test JSON settings without loading ML dependencies."""
+"""Read JSON settings and explicit CLI overrides without loading ML dependencies."""
 
 import argparse
 import json
@@ -67,13 +67,76 @@ TEST_DEFAULTS = {
 }
 
 
+def _config_spec(mode):
+    if mode == "train":
+        return TRAIN_DEFAULTS, {"train_dir"}
+    if mode == "test":
+        return TEST_DEFAULTS, {"test_dir", "checkpoint"}
+    raise ValueError(f"Unknown config mode: {mode}")
+
+
+def _cli_bool(value):
+    if value.lower() not in ("true", "false"):
+        raise argparse.ArgumentTypeError("expected true or false")
+    return value.lower() == "true"
+
+
+def _cli_optional_path(value):
+    return None if value.lower() == "null" else value
+
+
 def config_parser(mode: str, description: str):
-    parser = argparse.ArgumentParser(description=description)
+    defaults, required = _config_spec(mode)
+    parser = argparse.ArgumentParser(
+        description=description, allow_abbrev=False,
+        epilog="Only explicitly supplied options override JSON settings. JSON paths are relative to the "
+               "config file; command-line paths are relative to the current working directory.",
+    )
     parser.add_argument(
         "--config", type=Path, default=Path("config") / f"{mode}.json",
         help=f"JSON settings file (default: config/{mode}.json); paths inside are relative to this file",
     )
+    group = parser.add_argument_group("Override individual JSON settings")
+    for key in sorted(defaults.keys() | required):
+        name = key.replace("_", "-")
+        flags = [f"--{name}"] + ([f"--{key}"] if name != key else [])
+        options = {"dest": key, "default": argparse.SUPPRESS, "help": f"Override JSON {key}"}
+        default = defaults.get(key)
+        if key in ("train_dir", "val_dir", "test_dir"):
+            options.update(nargs="*" if key == "val_dir" else "+", metavar="PATH")
+            if key == "val_dir":
+                options["help"] += "; no paths clears validation"
+        elif key in ("resume", "visualization_output"):
+            options.update(type=_cli_optional_path, metavar="PATH_OR_NULL")
+        elif isinstance(default, bool):
+            options.update(type=_cli_bool, nargs="?", const=True, metavar="{true,false}")
+            group.add_argument(f"--no-{name}", dest=key, action="store_false",
+                               default=argparse.SUPPRESS, help=f"Set {key} to false")
+        elif isinstance(default, (int, float)):
+            options["type"] = type(default)
+        group.add_argument(*flags, **options)
     return parser
+
+
+def load_cli_config(cli: argparse.Namespace, mode: str) -> argparse.Namespace:
+    """Merge the parser's explicitly provided options with its selected JSON file."""
+    overrides = vars(cli).copy()
+    return load_config(overrides.pop("config"), mode, overrides=overrides)
+
+
+def check_resume_overrides(args: argparse.Namespace, checkpoint: dict):
+    """Prevent explicit CLI changes from being silently replaced by saved settings."""
+    saved = {**checkpoint["model_config"], **NOISE_DEFAULTS, **MULTITASK_DEFAULTS,
+             **checkpoint["train_config"]}
+    changed = [key for key in getattr(args, "_cli_override_keys", ())
+               if key in saved and getattr(args, key) != saved[key]]
+    if changed:
+        flags = ", ".join(f"--{key.replace('_', '-')}" for key in sorted(changed))
+        raise ValueError(
+            f"Cannot change {flags} while resuming: model/optimizer/loss/augmentation settings "
+            "are restored from the checkpoint. Use --resume null with a new --output for a new run. "
+            "Resume allows run options such as --epochs, --batch-size, --num-workers and --device."
+        )
 
 
 def _unique_keys(pairs):
@@ -92,14 +155,14 @@ def _path(value, key, directory):
     return (directory / path).resolve()
 
 
-def load_config(path: str | Path, mode: str) -> argparse.Namespace:
-    """Resolve config paths against its directory, rejecting typos and bad types."""
-    if mode == "train":
-        defaults, required = TRAIN_DEFAULTS, {"train_dir"}
-    elif mode == "test":
-        defaults, required = TEST_DEFAULTS, {"test_dir", "checkpoint"}
-    else:
-        raise ValueError(f"Unknown config mode: {mode}")
+def load_config(path: str | Path, mode: str, *, overrides: dict | None = None) -> argparse.Namespace:
+    """CLI > JSON > defaults; validate the merged values using one shared schema.
+
+    JSON paths resolve against the config directory, CLI paths against cwd.
+    Neither the source file nor the caller's override dictionary is modified.
+    """
+    defaults, required = _config_spec(mode)
+    overrides = {} if overrides is None else overrides.copy()
     source = Path(path).expanduser().resolve()
     try:
         with source.open(encoding="utf-8") as handle:
@@ -109,12 +172,15 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
     if not isinstance(supplied, dict):
         raise ValueError(f"Config must contain a JSON object: {source}")
     unknown = supplied.keys() - (defaults.keys() | required)
-    missing = required - supplied.keys()
     if unknown:
         raise ValueError(f"Unknown {mode} config keys: {', '.join(sorted(unknown))}")
+    unknown = overrides.keys() - (defaults.keys() | required)
+    if unknown:
+        raise ValueError(f"Unknown {mode} override keys: {', '.join(sorted(unknown))}")
+    missing = required - (supplied.keys() | overrides.keys())
     if missing:
         raise ValueError(f"Missing {mode} config keys: {', '.join(sorted(missing))}")
-    settings = {**defaults, **supplied}
+    settings = {**defaults, **supplied, **overrides}
 
     for key in ("train_dir", "val_dir", "test_dir"):
         if key not in settings:
@@ -124,14 +190,15 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
             values = []
         if not isinstance(values, list) or (key != "val_dir" and not values):
             raise ValueError(f"{key} must be {'a' if key == 'val_dir' else 'a nonempty'} list of paths")
-        settings[key] = [_path(value, f"{key}[{index}]", source.parent)
+        directory = Path.cwd() if key in overrides else source.parent
+        settings[key] = [_path(value, f"{key}[{index}]", directory)
                          for index, value in enumerate(values)]
     for key in ("output", "checkpoint", "resume", "visualization_output"):
         if key not in settings:
             continue
         if settings[key] is None and key in ("resume", "visualization_output"):
             continue
-        settings[key] = _path(settings[key], key, source.parent)
+        settings[key] = _path(settings[key], key, Path.cwd() if key in overrides else source.parent)
 
     for key in ("epochs", "batch_size", "num_workers", "embedding_size", "hidden_size",
                 "num_layers", "seed", "visualize_max_frames", "visualize_max_sequences"):
@@ -166,4 +233,4 @@ def load_config(path: str | Path, mode: str) -> argparse.Namespace:
     if settings.get("visualization_output") is not None:
         if settings["visualization_output"].suffix.lower() not in (".png", ".gif", ".mp4"):
             raise ValueError("visualization_output must end in .png, .gif or .mp4")
-    return argparse.Namespace(**settings)
+    return argparse.Namespace(**settings, _cli_override_keys=tuple(overrides))

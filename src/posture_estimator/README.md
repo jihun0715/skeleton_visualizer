@@ -53,7 +53,8 @@ cd /path/to/soccer_ws
 
 학습 설정은 [`config/train.json`](config/train.json), 테스트 설정은
 [`config/test.json`](config/test.json)에 따로 있습니다. 컨테이너 내부 `/posture_estimator`에서
-설정 파일을 수정한 뒤 실행하면 됩니다. 개별 학습·테스트 옵션은 명령행 인자로 받지 않습니다.
+설정 파일을 수정한 뒤 실행하면 됩니다. 실행할 때 일부만 바꾸려면 명령행 인자로 지정할 수 있습니다.
+**명령행에 지정한 값 > JSON에 저장된 값 > 프로그램 기본값** 순서로 적용하며, JSON 파일 자체는 수정하지 않습니다.
 
 `config/train.json`에서 아래 항목을 실제 데이터 경로로 바꾸세요. **서로 분리된 bag/trial 경로**를
 여러 개 지정할 수 있으며, 디렉터리 아래의 모든 `.npz`를 재귀적으로 검색합니다.
@@ -96,8 +97,30 @@ python -m posture_estimator.train
 
 기본 설정 파일은 현재 작업 디렉터리의 `config/train.json`입니다. 다른 설정 파일은
 `python -m posture_estimator.train --config config/my_train.json`으로 선택합니다.
+
+예를 들어 아래 명령은 `train.json`에서 **epochs와 batch_size만** 덮어쓰고 나머지는 그대로 사용합니다.
+
+```bash
+python -m posture_estimator.train --epochs 50 --batch-size 32
+
+# 별도 JSON을 바탕으로 learning rate와 출력 경로만 변경
+python -m posture_estimator.train --config config/my_train.json \
+  --learning-rate 0.0001 --output runs/experiment_02
+
+# 노이즈 끄기: false를 직접 주거나 --no- 접두사 사용
+python -m posture_estimator.train --imu-noise false --no-mocap-noise
+```
+
+JSON의 각 키를 CLI에서 사용할 수 있습니다. `batch_size`는 `--batch-size` 또는 `--batch_size`로 지정합니다.
+Bool은 `--imu-noise true/false`, `--imu-noise`(true), `--no-imu-noise`(false)처럼 지정합니다.
+`--train-dir /dataset/a /dataset/b`는 목록 전체를 바꾸며, `--val-dir`만 쓰면 validation 경로를 비웁니다.
+`--resume null`은 JSON에 지정된 재개 경로를 해제합니다. 전체 옵션은 `--help`로 확인할 수 있습니다.
+
 **JSON 안의 상대 경로는 해당 설정 파일이 있는 디렉터리를 기준으로 해석**합니다.
 따라서 기본 파일에서 `../runs/baseline`은 `/posture_estimator/runs/baseline`입니다.
+**명령행에 직접 넣은 상대 경로는 명령을 실행한 현재 디렉터리 기준**입니다.
+예를 들어 `/posture_estimator`에서 `--output runs/experiment_02`를 주면
+`/posture_estimator/runs/experiment_02`에 저장합니다. 두 경로 모두 컨테이너 내부 기준입니다.
 절대 경로와 `~`도 사용할 수 있습니다. JSON에는 주석을 넣을 수 없습니다.
 
 `val_dir`는 선택 사항입니다. 예를 들어 `["/dataset/Soccer_Mocap/validation_trial"]`로
@@ -203,7 +226,11 @@ runs/baseline/
 ```
 
 모델 구조, optimizer, loss, seed, 회전 증강 및 Gaussian 노이즈 설정은 체크포인트에서 복원합니다.
-재개 시 config의 노이즈 값을 바꿔도 체크포인트 설정을 유지합니다. 노이즈 설정이 없는 기존
+재개 시 config의 노이즈 값을 바꿔도 체크포인트 설정을 유지합니다.
+재개 중에도 `--epochs 200`, `--batch-size 32`, `--num-workers 0`, `--device cuda:0` 등 실행 옵션은 변경할 수 있습니다.
+다만 체크포인트에서 복원되는 모델·optimizer·loss·증강 설정을 CLI로 다른 값으로 지정하면,
+조용히 무시하지 않고 오류를 냅니다. 이를 바꾸어 새로 학습하려면 `--resume null --output runs/new_run`을 사용하세요.
+노이즈 설정이 없는 기존
 체크포인트는 두 노이즈를 끈 상태로 재개합니다. 재개할 때도 같은 데이터
 경로를 지정하세요. 새로운 빈 output 폴더로 재개하면 history는
 이어받지만 `best.pt`는 새로 실행한 epoch 중에서 선택합니다. 같은 폴더에서는 기존 best를 유지합니다.
@@ -339,8 +366,17 @@ python -m posture_estimator.test
 
 기본 설정 파일은 `config/test.json`입니다. 다른 설정 파일은
 `python -m posture_estimator.test --config config/my_test.json`으로 선택합니다.
+테스트도 같은 규칙으로 명령행에 지정한 값만 덮어쓸 수 있습니다.
+
+```bash
+python -m posture_estimator.test --batch-size 32 --no-visualize \
+  --checkpoint runs/baseline/best.pt --output runs/test_02 \
+  --visualization-output runs/test_02/overlay.mp4
+```
+
+`--visualization-output null`로 JSON의 영상 저장 경로를 해제할 수 있습니다.
 학습과 마찬가지로 JSON 안의 상대 경로는 설정 파일이 있는 디렉터리를 기준으로 해석하며,
-`output`에는 빈 디렉터리를 지정해야 합니다.
+CLI 상대 경로는 현재 작업 디렉터리를 기준으로 해석합니다. `output`에는 빈 디렉터리를 지정해야 합니다.
 
 `"visualize": true`로 설정하면 첫 번째 bag의 **GT 파랑 / IMU 예측 주황**을
 **3D·정면·측면·위쪽의 4개 화면**에 함께 표시합니다. 재생/일시정지 버튼과 프레임 slider가

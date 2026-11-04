@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from posture_estimator.config import config_parser, load_config
+from posture_estimator.config import check_resume_overrides, config_parser, load_cli_config, load_config
 
 
 class ConfigTests(unittest.TestCase):
@@ -162,15 +162,127 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown test config"):
             load_config(self.write({"test_dir": ["a"], "checkpoint": "best.pt", "energy_noise": True}), "test")
 
-    def test_cli_defaults_custom_config_and_removed_overrides(self):
+    def test_cli_omitted_options_do_not_override_json_defaults(self):
         for mode in ("train", "test"):
             parser = config_parser(mode, "Test CLI")
-            self.assertEqual(parser.parse_args([]).config, Path("config") / f"{mode}.json")
+            self.assertEqual(vars(parser.parse_args([])), {"config": Path("config") / f"{mode}.json"})
             custom = self.directory / "custom.json"
             self.assertEqual(parser.parse_args(["--config", str(custom)]).config, custom)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                parser.parse_args(["--batch-size", "2"])
+
+    def test_cli_overrides_only_selected_values_without_modifying_json(self):
+        path = self.write({"train_dir": ["train"], "epochs": 100, "batch_size": 64,
+                           "learning_rate": 0.001, "dropout": 0.4, "mocap_noise": True})
+        original = path.read_bytes()
+        parser = config_parser("train", "Test CLI")
+        for spelling in ("--batch-size", "--batch_size"):
+            settings = load_cli_config(parser.parse_args([
+                "--config", str(path), "--epochs", "50", spelling, "32",
+            ]), "train")
+            self.assertEqual((settings.epochs, settings.batch_size), (50, 32))
+            self.assertEqual(settings.learning_rate, .001)
+            self.assertEqual(settings.dropout, .4)
+            self.assertTrue(settings.mocap_noise)
+            self.assertEqual(settings.num_workers, 4)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_default_config_and_epoch_override_match_user_command(self):
+        directory = self.directory / "config"
+        directory.mkdir()
+        (directory / "train.json").write_text(json.dumps({"train_dir": ["../train"], "epochs": 100}))
+        with contextlib.chdir(self.directory):
+            settings = load_cli_config(config_parser("train", "Test CLI").parse_args([
+                "--epochs", "50", "--batch-size", "32",
+            ]), "train")
+        self.assertEqual(settings.epochs, 50)
+        self.assertEqual(settings.batch_size, 32)
+        self.assertEqual(settings.train_dir, [self.directory / "train"])
+
+    def test_cli_booleans_support_explicit_values_flags_and_negative_flags(self):
+        for mode, required in (("train", {"train_dir": ["train"]}),
+                               ("test", {"test_dir": ["test"], "checkpoint": "best.pt"})):
+            path = self.write({**required, "mocap_noise": True, "imu_noise": False,
+                               "rotation_randomize": True})
+            parser = config_parser(mode, "Test CLI")
+            settings = load_cli_config(parser.parse_args([
+                "--config", str(path), "--mocap-noise", "false", "--imu-noise", "--no-rotation-randomize",
+            ]), mode)
+            self.assertFalse(settings.mocap_noise)
+            self.assertTrue(settings.imu_noise)
+            self.assertFalse(settings.rotation_randomize)
+            settings = load_cli_config(parser.parse_args([
+                "--config", str(path), "--mocap-noise", "False", "--mocap-noise", "true",
+                "--imu_noise", "false",
+            ]), mode)
+            self.assertTrue(settings.mocap_noise)
+            self.assertFalse(settings.imu_noise)
+
+    def test_cli_paths_use_cwd_and_untouched_json_paths_keep_config_directory(self):
+        path = self.write({"train_dir": ["../from_json"], "val_dir": ["../validation"],
+                           "output": "../original_run", "resume": "../original.pt"})
+        overrides = {"output": "runs/cli", "val_dir": ["relative/validation", "/dataset/val"], "resume": None}
+        with contextlib.chdir(self.directory.parent):
+            settings = load_config(path, "train", overrides=overrides)
+        self.assertEqual(settings.train_dir, [self.directory.parent / "from_json"])
+        self.assertEqual(settings.val_dir, [self.directory.parent / "relative/validation", Path("/dataset/val")])
+        self.assertEqual(settings.output, self.directory.parent / "runs/cli")
+        self.assertIsNone(settings.resume)
+        self.assertEqual(overrides["output"], "runs/cli")
+        self.assertEqual(overrides["val_dir"], ["relative/validation", "/dataset/val"])
+
+    def test_cli_lists_required_paths_and_nullable_paths(self):
+        parser = config_parser("train", "Test CLI")
+        path = self.write({"val_dir": ["val"], "resume": "last.pt"})
+        settings = load_cli_config(parser.parse_args([
+            "--config", str(path), "--train-dir", "/dataset/a", "/dataset/b with spaces",
+            "--val-dir", "--resume", "null",
+        ]), "train")
+        self.assertEqual(settings.train_dir, [Path("/dataset/a"), Path("/dataset/b with spaces")])
+        self.assertEqual(settings.val_dir, [])
+        self.assertIsNone(settings.resume)
+        path = self.write({"visualize": True, "visualization_output": "old.mp4"})
+        settings = load_cli_config(config_parser("test", "Test CLI").parse_args([
+            "--config", str(path), "--test-dir", "/dataset/test", "--checkpoint", "/weights/best.pt",
+            "--visualization-output", "null", "--no-visualize", "--orientation-arrow-length-m", "0.04",
+        ]), "test")
+        self.assertEqual(settings.test_dir, [Path("/dataset/test")])
+        self.assertEqual(settings.checkpoint, Path("/weights/best.pt"))
+        self.assertIsNone(settings.visualization_output)
+        self.assertFalse(settings.visualize)
+        self.assertEqual(settings.orientation_arrow_length_m, .04)
+
+    def test_cli_values_use_same_validation_as_json(self):
+        path = self.write({"train_dir": ["train"]})
+        parser = config_parser("train", "Test CLI")
+        for option, value, message in (("--epochs", "0", "epochs"), ("--batch-size", "-1", "batch_size"),
+                                       ("--learning-rate", "nan", "learning_rate"),
+                                       ("--dropout", "1", "dropout"), ("--device", "bad", "device")):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, message):
+                load_cli_config(parser.parse_args(["--config", str(path), option, value]), "train")
+        for arguments in (["--epochs", "1.5"], ["--imu-noise", "0"], ["--batch-szie", "2"],
+                          ["--batch", "2"], ["--train-dir"]):
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as error:
+                parser.parse_args(arguments)
             self.assertEqual(error.exception.code, 2)
+        with self.assertRaisesRegex(ValueError, "Unknown train override keys"):
+            load_config(path, "train", overrides={"epoch": 50})
+
+    def test_resume_accepts_run_options_and_rejects_silently_ignored_changes(self):
+        path = self.write({"train_dir": ["train"], "resume": "last.pt", "learning_rate": .01})
+        checkpoint = {"model_config": {"hidden_size": 128, "dropout": .1},
+                      "train_config": {"learning_rate": .001, "seed": 42, "imu_noise": True}}
+        parser = config_parser("train", "Test CLI")
+        # JSON settings keep the existing checkpoint restoration behavior.
+        check_resume_overrides(load_config(path, "train"), checkpoint)
+        args = load_cli_config(parser.parse_args([
+            "--config", str(path), "--epochs", "200", "--batch-size", "32", "--device", "cpu",
+            "--hidden-size", "128", "--learning-rate", ".001",
+        ]), "train")
+        check_resume_overrides(args, checkpoint)
+        for flag, value in (("--learning-rate", ".02"), ("--hidden-size", "256"), ("--imu-noise", "false")):
+            args = load_cli_config(parser.parse_args(["--config", str(path), flag, value]), "train")
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, f"Cannot change {flag} while resuming"):
+                check_resume_overrides(args, checkpoint)
 
     def test_shipped_configs_are_valid_and_checkpoint_matches_training(self):
         root = Path(__file__).resolve().parents[1]

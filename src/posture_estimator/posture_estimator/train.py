@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 
 from .data import WindowDataset, discover_windows
-from .config import MULTITASK_DEFAULTS, NOISE_DEFAULTS, config_parser, load_config
+from .config import MULTITASK_DEFAULTS, NOISE_DEFAULTS, check_resume_overrides, config_parser, load_cli_config
 from .labels import TASK_SCHEMA
 from .losses import MultiTaskLoss
 from .model import ModelConfig, PoseEstimator
@@ -39,6 +39,8 @@ def train(args):
         raise ValueError(f"Train/validation contain the same NPZ: {next(iter(overlap))}. Choose separate trial/bag paths.")
 
     checkpoint, restored_model = load_checkpoint(args.resume) if args.resume else (None, None)
+    if checkpoint:
+        check_resume_overrides(args, checkpoint)
     training_data = WindowDataset(train_paths, expected_schema=checkpoint["schema"] if checkpoint else None)
     validation_data = WindowDataset(val_paths, expected_schema=training_data.schema) if val_paths else None
     schema = training_data.schema
@@ -164,7 +166,7 @@ def main(argv=None):
     parser = build_parser()
     cli = parser.parse_args(argv)
     try:
-        args = load_config(cli.config, "train")
+        args = load_cli_config(cli, "train")
         train(args)
     except (ValueError, OSError) as error:
         parser.error(str(error))

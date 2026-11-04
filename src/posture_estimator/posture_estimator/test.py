@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .data import WindowDataset, discover_windows
-from .config import config_parser, load_config
+from .config import config_parser, load_cli_config
 from .labels import BALANCE_CLASSES
 from .losses import MultiTaskLoss
 from .noise import NoiseConfig
@@ -136,7 +136,7 @@ def main(argv=None):
     parser = build_parser()
     cli = parser.parse_args(argv)
     try:
-        args = load_config(cli.config, "test")
+        args = load_cli_config(cli, "test")
         evaluate(args)
     except (ValueError, OSError, RuntimeError) as error:
         parser.error(str(error))

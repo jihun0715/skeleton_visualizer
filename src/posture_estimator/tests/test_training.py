@@ -121,8 +121,8 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "train_dir": ["../training/bag"],
         "val_dir": ["../validation/bag"],
         "output": "../run",
-        "epochs": 2,
-        "batch_size": 2,
+        "epochs": 1,
+        "batch_size": 8,
         "num_workers": 0,
         "device": "cpu",
         "embedding_size": 8,
@@ -134,9 +134,12 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "mocap_noise": True,
         "imu_noise": True,
     })
-    train_main(["--config", str(train_config)])
+    train_main(["--config", str(train_config), "--epochs", "2", "--batch-size", "2"])
     checkpoint, model = load_checkpoint(run / "last.pt")
     assert checkpoint["epoch"] == 2
+    saved_run = json.loads((run / "config.json").read_text())
+    assert saved_run["epochs"] == 2
+    assert saved_run["batch_size"] == 2
     assert checkpoint["selection"] == "val_mpjpe_mm"
     assert checkpoint["schema"]["root_index"] == 1
     assert len(checkpoint["history"]) == 2
@@ -158,13 +161,13 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "train_dir": ["../training/bag"],
         "val_dir": ["../validation/bag"],
         "output": "../run",
-        "epochs": 3,
+        "epochs": 1,
         "batch_size": 2,
         "num_workers": 0,
         "device": "cpu",
         "resume": "../run/last.pt",
     })
-    train_main(["--config", str(resume_config)])
+    train_main(["--config", str(resume_config), "--epochs", "3"])
     resumed, resumed_model = load_checkpoint(run / "last.pt")
     assert resumed["epoch"] == 3
     assert resumed["model_config"] == checkpoint["model_config"]
@@ -178,7 +181,7 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "checkpoint": "../run/last.pt",
         "test_dir": ["../testing/bag"],
         "output": "../evaluation",
-        "batch_size": 1,
+        "batch_size": 4,
         "num_workers": 0,
         "device": "cpu",
         "save_predictions": True,
@@ -189,7 +192,7 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
         "imu_noise": True,
         "visualization_output": "../overlay.png",
     })
-    evaluate_main(["--config", str(test_config)])
+    evaluate_main(["--config", str(test_config), "--batch-size", "1"])
     results = json.loads((output / "metrics.json").read_text())
     assert results["windows"] == 2
     assert results["window_frames"] == 12
