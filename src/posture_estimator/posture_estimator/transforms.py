@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Sequence
 
 import numpy as np
+from .imu import perturb_tilt
 
 
 TARGET_TRANSFORM = {
@@ -87,15 +88,25 @@ def randomize_imu_rotations(features: np.ndarray, max_degrees: float,
     """Apply independent, temporally constant mounting offsets to one IMU window.
 
     R maps sensor coordinates into the IMU reference frame: R_new = R @ Q.
-    Reference-frame acceleration in the first 12 channels stays unchanged.
+    Current inputs: local acceleration and gyro both become Q.T @ vector;
+    selected roll/pitch become the tilt of R @ Q, with no discarded-yaw use.
+    Legacy helper inputs: reference acceleration in the first 12 stays unchanged.
     A consistent local acceleration would be Q.T @ a_local, so R_new @ a_new
     equals R @ a_local. Sensor-frame gyro also becomes Q.T @ gyro.
     Supports legacy [acc12, ori36] and current [acc12, gyro12, ori36].
     The original feature array is never modified.
     """
-    if features.ndim != 2 or features.shape[1] not in (48, 60):
-        raise ValueError("IMU features must have shape [T,48] or [T,60].")
+    if features.ndim != 2 or features.shape[1] not in (24, 32, 48, 60):
+        raise ValueError("IMU features must have shape [T,24] or [T,32] (legacy helpers: 48/60).")
     offsets = sample_mounting_rotations(rng, max_degrees).astype(features.dtype)
+    if features.shape[1] in (24, 32):
+        block = features.reshape(-1, 4, features.shape[1] // 4)
+        result = block.copy()
+        result[..., :3] = np.einsum('sji,tsj->tsi', offsets, block[..., :3])
+        result[..., 3:6] = np.einsum('sji,tsj->tsi', offsets, block[..., 3:6])
+        if features.shape[1] == 32:
+            result[..., 6:8] = perturb_tilt(block, offsets)
+        return result.reshape(features.shape)
     result = features.copy()
     orientations = features[:, -36:].reshape(-1, 4, 3, 3)
     # Explicit contraction avoids float32 batched-matmul errors in some BLAS builds.

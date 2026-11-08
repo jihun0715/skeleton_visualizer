@@ -23,6 +23,7 @@ class PreviewCollector:
         self.frames = {}
         self.head_frames = {}
         self.orientation_frames = {}
+        self.trunk_frames = {}
         self.metadata = dataset.read_window(first_index)["metadata"] if metadata is None else metadata
         self.source = _source(self.metadata)
 
@@ -35,10 +36,14 @@ class PreviewCollector:
                 self.add_window(prediction, target, time_ns)
 
     def add_window(self, prediction, target, time_ns, head_prediction=None, *,
-                   prediction_orientation=None, target_orientation=None, orientation_valid=None):
+                   prediction_orientation=None, target_orientation=None, orientation_valid=None,
+                   prediction_trunk_motion=None, target_trunk_motion=None, trunk_motion_valid=None):
         supplied = [value is not None for value in (prediction_orientation, target_orientation, orientation_valid)]
         if any(supplied) and not all(supplied):
             raise ValueError("Preview needs predicted/target orientations and validity together")
+        trunk_supplied = [value is not None for value in (prediction_trunk_motion, target_trunk_motion, trunk_motion_valid)]
+        if any(trunk_supplied) and not all(trunk_supplied):
+            raise ValueError("Preview needs predicted/target trunk motion and validity together")
         for frame, (stamp, predicted, actual) in enumerate(zip(time_ns, prediction, target)):
             stamp = int(stamp)
             if stamp in self.frames:
@@ -69,6 +74,28 @@ class PreviewCollector:
                     stored[2] += 1
                 else:
                     self.head_frames[stamp] = [probabilities.copy(), energy, 1]
+            if stamp in self.frames and prediction_trunk_motion is not None:
+                gt, pred, valid = target_trunk_motion[frame], prediction_trunk_motion[frame], trunk_motion_valid[frame]
+                if stamp in self.trunk_frames:
+                    stored = self.trunk_frames[stamp]
+                    if not np.array_equal(stored[1], valid) or not np.allclose(stored[0][valid], gt[valid], rtol=0, atol=1e-6):
+                        raise ValueError("Overlapping preview windows disagree on trunk GT")
+                    stored[2] += pred
+                    stored[3] += 1
+                else:
+                    self.trunk_frames[stamp] = [gt.copy(), valid.copy(), pred.astype(np.float64), 1]
+
+    def trunk_arrays(self):
+        if not self.trunk_frames:
+            return {}
+        if self.trunk_frames.keys() != self.frames.keys():
+            raise ValueError("Preview trunk predictions are missing for some pose frames")
+        values = [self.trunk_frames[stamp] for stamp in sorted(self.frames)]
+        return {
+            "target_trunk_motion": np.stack([value[0] for value in values]),
+            "trunk_motion_valid": np.stack([value[1] for value in values]),
+            "prediction_trunk_motion": np.stack([value[2] / value[3] for value in values]),
+        }
 
     def orientation_arrays(self):
         if not self.orientation_frames:
@@ -121,7 +148,8 @@ class MultiPreviewCollector:
         self.clips = {}
 
     def update(self, indices, predictions, targets, timestamps, head_predictions=None, *,
-               prediction_orientation=None, target_orientation=None, orientation_valid=None):
+               prediction_orientation=None, target_orientation=None, orientation_valid=None,
+               prediction_trunk_motion=None, target_trunk_motion=None, trunk_motion_valid=None):
         for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
             directory = self.dataset.paths[index].parent
             metadata = self.dataset.read_window(index)["metadata"]
@@ -139,4 +167,7 @@ class MultiPreviewCollector:
                 rotations = ({} if prediction_orientation is None else {
                     "prediction_orientation": prediction_orientation[row],
                     "target_orientation": target_orientation[row], "orientation_valid": orientation_valid[row]})
-                clip.add_window(prediction, target, time_ns, heads, **rotations)
+                motion = ({} if prediction_trunk_motion is None else {
+                    "prediction_trunk_motion": prediction_trunk_motion[row],
+                    "target_trunk_motion": target_trunk_motion[row], "trunk_motion_valid": trunk_motion_valid[row]})
+                clip.add_window(prediction, target, time_ns, heads, **rotations, **motion)

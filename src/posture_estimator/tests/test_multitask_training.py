@@ -32,13 +32,14 @@ def small_model():
                                     hidden_size=6, num_layers=1, dropout=0))
 
 
-def test_forward_always_exposes_three_heads_with_window_level_auxiliaries():
+def test_forward_exposes_four_heads_with_frame_level_trunk_and_window_auxiliaries():
     model = small_model()
-    output = model(torch.randn(4, 5, 60))
+    output = model(torch.randn(4, 5, 24))
     assert output["pose"].shape == (4, 5, 3, 3)
     assert output["orientation"].shape == (4, 5, 3, 3, 3)
     assert output["balance_logits"].shape == (4, 3)
     assert output["energy"].shape == (4,)
+    assert output["trunk_motion"].shape == (4, 5, 4)
     assert torch.count_nonzero(output["pose"][:, :, 1]) == 0
     assert torch.all((output["energy"] >= 0) & (output["energy"] <= 100))
 
@@ -87,20 +88,21 @@ def test_orientation_loss_masks_invalid_targets_and_keeps_pelvis_rotation():
 def test_orientation_supervision_trains_gyro_path_and_root_rotation_channels():
     torch.manual_seed(18)
     model = small_model()
-    inputs = torch.randn(2, 4, 60, requires_grad=True)
+    inputs = torch.randn(2, 4, 24, requires_grad=True)
     outputs = model(inputs)
     mask = torch.zeros(2, 4, 3, dtype=torch.bool)
     mask[:, :, 1] = True
     losses = MultiTaskLoss(1, 50)(
         outputs, outputs['pose'].detach(), torch.full((2,), -1, dtype=torch.long),
         torch.zeros(2), torch.zeros(2, dtype=torch.bool),
-        orientation_target=torch.eye(3).expand_as(outputs['orientation']), orientation_valid=mask)
+        orientation_target=torch.eye(3).expand_as(outputs['orientation']), orientation_valid=mask,
+        trunk_target=torch.zeros(2, 4, 4), trunk_valid=torch.zeros(2, 4, 4, dtype=torch.bool))
     losses['total'].backward()
     rotation_gradient = model.pose_head.weight.grad[model.position_dim:].reshape(3, 6, -1)
     assert rotation_gradient[1].abs().sum() > 0
     assert torch.count_nonzero(rotation_gradient[[0, 2]]) == 0
     assert torch.isfinite(inputs.grad).all()
-    assert inputs.grad[:, :, 12:24].abs().sum() > 0
+    assert inputs.grad.reshape(2, 4, 4, 6)[..., 3:6].abs().sum() > 0
 
 
 def test_unlabelled_head_has_no_gradient_or_adamw_update_after_previous_training():
@@ -108,14 +110,15 @@ def test_unlabelled_head_has_no_gradient_or_adamw_update_after_previous_training
     model = small_model()
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.01, weight_decay=0.1)
     criterion = MultiTaskLoss(1, 50)
-    inputs, target = torch.randn(2, 4, 60), torch.randn(2, 4, 3, 3)
+    inputs, target = torch.randn(2, 4, 24), torch.randn(2, 4, 3, 3)
 
     def step(balance, energy_mask):
         optimizer.zero_grad(set_to_none=True)
         losses = criterion(model(inputs), target, torch.tensor(balance),
                            torch.tensor([10.0, 80.0]), torch.tensor(energy_mask),
                            orientation_target=torch.eye(3).expand(2, 4, 3, 3, 3),
-                           orientation_valid=torch.ones(2, 4, 3, dtype=torch.bool))
+                           orientation_valid=torch.ones(2, 4, 3, dtype=torch.bool),
+                           trunk_target=torch.zeros(2, 4, 4), trunk_valid=torch.ones(2, 4, 4, dtype=torch.bool))
         losses["total"].backward()
         assert model.pose_head.weight.grad.abs().sum() > 0
         assert model.backbone.temporal_encoder.weight_ih_l0.grad.abs().sum() > 0
@@ -172,7 +175,7 @@ def test_runtime_energy_noise_is_train_only_and_metrics_use_clean_labels(tmp_pat
 
     model = ConstantModel()
     optimizer = torch.optim.SGD(model.parameters(), lr=0)
-    criterion = MultiTaskLoss(0, 50)
+    criterion = MultiTaskLoss(0, 50, trunk_weight=0)
     captured = []
     trained = run_epoch(model, loader, criterion, torch.device("cpu"), optimizer=optimizer,
                         energy_noise_std=10, noise_seed=44, callback=lambda batch, pred: captured.append(batch))
@@ -191,7 +194,8 @@ def test_runtime_energy_noise_is_train_only_and_metrics_use_clean_labels(tmp_pat
     np.testing.assert_array_equal(torch.cat([batch["energy_loss_target"] for batch in captured]).numpy(), clean)
 
 
-def test_mixed_dataset_train_resume_and_all_head_exports(tmp_path):
+@pytest.mark.parametrize("imu_orientation,input_dim", [("none", 24), ("no_yaw", 32)])
+def test_mixed_dataset_train_resume_and_all_head_exports(tmp_path, imu_orientation, input_dim):
     for split in ("train", "validation", "test"):
         for label in (*BALANCE_CLASSES, "0", "100", "unlabelled"):
             # Stored metadata has a different source path: only the live path determines supervision.
@@ -204,11 +208,13 @@ def test_mixed_dataset_train_resume_and_all_head_exports(tmp_path):
 
     settings = {"train_dir": ["train"], "val_dir": ["validation"], "output": "run", "epochs": 1,
                 "device": "cpu", "num_workers": 0, "batch_size": 4, "embedding_size": 8,
-                "hidden_size": 6, "num_layers": 1, "dropout": 0, "rotation_randomize": False}
+                "hidden_size": 6, "num_layers": 1, "dropout": 0, "rotation_randomize": False,
+                "imu_orientation": imu_orientation}
     train(config("train", settings))
     checkpoint, model = load_checkpoint(tmp_path / "run/last.pt")
-    assert checkpoint["format_version"] == 3
-    assert checkpoint["model_config"]["input_dim"] == 60
+    assert checkpoint["format_version"] == 4
+    assert checkpoint["model_config"]["input_dim"] == input_dim
+    assert checkpoint["schema"]["imu_orientation"] == imu_orientation
     assert checkpoint["task_schema"] == TASK_SCHEMA
     assert checkpoint["train_labels"]["balance_windows"] == 3
     assert checkpoint["train_labels"]["energy_windows"] == 2
@@ -220,6 +226,9 @@ def test_mixed_dataset_train_resume_and_all_head_exports(tmp_path):
     assert epoch['train']['orientation_valid_count'] == 6 * 4 * 15
     assert np.isfinite(epoch['validation']['orientation_error_deg'])
     assert np.isfinite(epoch['train']['loss_orientation'])
+    assert np.isfinite(epoch['train']['loss_trunk'])
+    assert np.isfinite(epoch['validation']['trunk_height_m_mae'])
+    assert np.isfinite(epoch['validation']['trunk_velocity_mps_mae'])
     initial = model.energy_head.weight.detach().clone()
     train(config("train", {**settings, "resume": "run/last.pt", "epochs": 2}))
     _, model = load_checkpoint(tmp_path / "run/last.pt")
@@ -251,18 +260,64 @@ def test_mixed_dataset_train_resume_and_all_head_exports(tmp_path):
             assert stored['pred_orientation'].shape == (4, 15, 3, 3)
             assert stored['target_orientation'].shape == (4, 15, 3, 3)
             assert stored['orientation_valid'].all()
+            assert stored['pred_trunk_motion'].shape == (4, 4)
+            assert stored['target_trunk_motion'].shape == (4, 4)
+            assert stored['trunk_motion_valid'].all()
             np.testing.assert_allclose(np.linalg.det(stored['pred_orientation']), 1, atol=2e-5)
 
     checkpoint["format_version"] = 1
     torch.save(checkpoint, tmp_path / "old.pt")
-    with pytest.raises(ValueError, match="pose-only checkpoint"):
+    with pytest.raises(ValueError, match="older 48/60-channel checkpoint"):
         load_checkpoint(tmp_path / "old.pt")
     checkpoint['format_version'] = 2
     torch.save(checkpoint, tmp_path / 'old_multitask.pt')
     with pytest.raises(ValueError, match='new training run'):
         load_checkpoint(tmp_path / 'old_multitask.pt')
-    checkpoint["format_version"] = 3
+    checkpoint["format_version"] = 4
     checkpoint["task_schema"] = {**TASK_SCHEMA, "balance_classes": ["balanced", "left", "right"]}
     torch.save(checkpoint, tmp_path / "wrong_order.pt")
     with pytest.raises(ValueError, match="class order"):
         load_checkpoint(tmp_path / "wrong_order.pt")
+
+
+def test_trunk_loss_weight_units_and_invalid_target_gradients():
+    prediction = torch.tensor([[[1., 2., 3., 4.], [2., 5., 6., 7.]]], requires_grad=True)
+    valid = torch.tensor([[[True]*4, [True, False, False, False]]])
+    target = torch.zeros_like(prediction)
+    target[~valid] = float('nan')
+    outputs = {'pose': torch.zeros(1, 2, 3, 3, requires_grad=True),
+               'balance_logits': torch.zeros(1, 3), 'energy': torch.zeros(1),
+               'trunk_motion': prediction}
+    losses = MultiTaskLoss(0, 50)(outputs, torch.zeros_like(outputs['pose']), torch.tensor([-1]),
+                                 torch.zeros(1), torch.tensor([False]), trunk_target=target, trunk_valid=valid)
+    expected_height = (1 + 4) / 2
+    expected_velocity = (4 + 9 + 16) / 3
+    assert losses['trunk_height'].item() == pytest.approx(expected_height)
+    assert losses['trunk_velocity'].item() == pytest.approx(expected_velocity)
+    assert losses['total'].item() == pytest.approx(.01 * (expected_height + expected_velocity))
+    losses['total'].backward()
+    assert torch.isfinite(prediction.grad).all()
+    assert prediction.grad[~valid].count_nonzero() == 0
+    assert prediction.grad[valid].abs().sum() > 0
+
+
+@pytest.mark.parametrize('input_dim', [24, 32])
+def test_trunk_head_backpropagates_to_backbone_and_gyro(input_dim):
+    torch.manual_seed(42)
+    model = PoseEstimator(ModelConfig(input_dim=input_dim, num_segments=3, embedding_size=8,
+                                     hidden_size=6, num_layers=1, dropout=0))
+    inputs = torch.randn(2, 4, input_dim, requires_grad=True)
+    output = model(inputs)
+    # Isolate trunk gradients by exactly matching all other supervised outputs.
+    losses = MultiTaskLoss(0, 50)(output, output['pose'].detach(), torch.tensor([-1, -1]),
+                                 torch.zeros(2), torch.zeros(2, dtype=torch.bool),
+                                 orientation_target=output['orientation'].detach(),
+                                 orientation_valid=torch.ones(2, 4, 3, dtype=torch.bool),
+                                 trunk_target=torch.ones(2, 4, 4),
+                                 trunk_valid=torch.ones(2, 4, 4, dtype=torch.bool))
+    losses['total'].backward()
+    for gradient in (model.trunk_head.weight.grad, model.backbone.input_projection[0].weight.grad,
+                     inputs.grad.reshape(2, 4, 4, input_dim // 4)[..., 3:6]):
+        assert gradient is not None
+        assert torch.isfinite(gradient).all()
+        assert gradient.abs().sum() > 0

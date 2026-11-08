@@ -162,13 +162,13 @@ class AlignmentTests(unittest.TestCase):
             bag.imu[topic].gyro = [[i + .25, -.5, .75]] * len(bag.imu[topic].recorded)
         aligned = align_group(bag, next(iter(bag.groups)), config)
         self.assertEqual(len(aligned.windows), 456)
-        self.assertEqual(aligned.arrays['x'].shape[1], 60)
+        self.assertEqual(aligned.arrays['x'].shape[1], 36)
         self.assertEqual(aligned.arrays['y'].shape[1], 45)
-        np.testing.assert_allclose(aligned.arrays['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
-        np.testing.assert_allclose(aligned.arrays['x'][0, 12:24],
+        features = aligned.arrays['x'][0].reshape(4, 9)
+        np.testing.assert_allclose(features[:, :3].reshape(-1), [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+        np.testing.assert_allclose(features[:, 3:6].reshape(-1),
                                    [.25, -.5, .75, 1.25, -.5, .75, 2.25, -.5, .75, 3.25, -.5, .75])
-        np.testing.assert_allclose(aligned.arrays['x'][0, 24:].reshape(4, 3, 3),
-                                   np.broadcast_to(np.eye(3), (4, 3, 3)))
+        np.testing.assert_allclose(features[:, 6:], 0)
         np.testing.assert_allclose(aligned.arrays['pose'][:, 0], 0)
         np.testing.assert_allclose(aligned.arrays['pose'][:, 9, 0], 9)
 
@@ -202,14 +202,16 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(aligned.windows, [])
         self.assertEqual(aligned.report['no_windows_reason'], 'stride_missed_valid_runs')
 
-    def test_all_invalid_orientation_identifies_the_blocking_stream(self):
+    def test_invalid_orientation_preserves_windows_for_orientation_free_training(self):
         bag, config = bag_fixture(seconds=1.3)
         topic = config.imu_topics[0]
         bag.imu[topic].quaternions = [[0, 0, 0, 0]] * 65
         aligned, _ = choose_group(bag, config)
-        self.assertEqual(aligned.windows, [])
-        self.assertEqual(aligned.report['no_windows_reason'], 'no_valid_frames')
-        self.assertEqual(aligned.report['longest_valid_run_frames'], 0)
+        self.assertEqual(len(aligned.windows), 16)
+        self.assertIsNone(aligned.report['no_windows_reason'])
+        self.assertEqual(aligned.report['longest_valid_run_frames'], 65)
+        self.assertFalse(aligned.arrays['imu_orientation_valid'][:, 0].any())
+        self.assertTrue(np.isfinite(aligned.arrays['x'].reshape(-1, 4, 9)[..., :6]).all())
         bad = aligned.report['invalid_sources'][0]
         self.assertEqual((bad['topic'], bad['component']), (topic, 'orientation'))
         self.assertEqual(bad['invalid_value_frames'], 65)

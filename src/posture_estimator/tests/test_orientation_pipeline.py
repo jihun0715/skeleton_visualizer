@@ -18,13 +18,14 @@ from window_fixtures import save_window, window_payload
 
 
 class OrientationPipelineTests(unittest.TestCase):
-    def test_legacy_npz_and_new_npz_produce_identical_60_channel_inputs(self):
+    def test_legacy_npz_requires_offline_regeneration(self):
         with tempfile.TemporaryDirectory() as directory:
-            old = WindowDataset([save_window(Path(directory)/'old.npz', window_payload(schema_version=1))])
-            new = WindowDataset([save_window(Path(directory)/'new.npz')], expected_schema=old.schema)
-            np.testing.assert_array_equal(old.read_window(0)['x'], new.read_window(0)['x'])
-            np.testing.assert_array_equal(new.read_window(0)['x'][:, 12:24], window_payload()['gyro'].reshape(4, 12))
-            self.assertEqual(new.schema['input_dim'], 60)
+            for version in (1, 2):
+                with self.assertRaisesRegex(ValueError, 'schema 3'):
+                    WindowDataset([save_window(Path(directory)/f'old{version}.npz', window_payload(schema_version=version))])
+            new = WindowDataset([save_window(Path(directory)/'new.npz')])
+            np.testing.assert_array_equal(new.read_window(0)['x'].reshape(4, 4, 6)[..., 3:6], window_payload()['gyro'])
+            self.assertEqual(new.schema['input_dim'], 24)
 
     def test_position_and_orientation_use_the_same_heading_transform(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -54,7 +55,7 @@ class OrientationPipelineTests(unittest.TestCase):
             payload['mocap_orientation_valid'][0, 2] = True
             with self.assertRaisesRegex(ValueError, 'mocap_quat'):
                 WindowDataset([save_window(Path(directory)/'bad_rotation.npz', payload)])
-            payload = window_payload(schema_version=1)
+            payload = window_payload()
             payload['gyro_valid'][1, 0] = False
             with self.assertRaisesRegex(ValueError, 'gyro_valid'):
                 WindowDataset([save_window(Path(directory)/'bad_gyro.npz', payload)])
@@ -62,7 +63,7 @@ class OrientationPipelineTests(unittest.TestCase):
     def test_gyro_must_agree_with_new_x_channels(self):
         with tempfile.TemporaryDirectory() as directory:
             payload = window_payload()
-            payload['x'][0, 12] += 2
+            payload['x'][0, 3] += 2
             with self.assertRaisesRegex(ValueError, 'gyro channels'):
                 WindowDataset([save_window(Path(directory)/'inconsistent.npz', payload)])
 

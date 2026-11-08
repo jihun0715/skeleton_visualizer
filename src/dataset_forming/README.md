@@ -139,7 +139,8 @@ static이 선택됩니다. 왜 그 이름으로 녹화했는지는 NOKOV 설정/
 - `max_gap_seconds` 기본 0.1초. 긴 gap이나 NaN/무효 quaternion을 가로지르는 값은 무효입니다.
   기본적으로 IMU 가속도/orientation/gyro의 covariance `-1` 표시는 무시하고 실제 수치로
   검사합니다. covariance 표시를 따르려면 JSON 설정에서 `ignore_imu_covariance: false`로 바꿉니다.
-- 4 IMU의 가속도·각속도·orientation과 전체 target 위치가 50 frames 모두 유효한 window만 저장합니다. 끊긴 유효 구간을
+- 4 IMU의 로컬 가속도·각속도와 전체 target 위치가 50 frames 모두 유효한 window를 저장합니다.
+  IMU orientation은 별도 mask로 보존하며, 무효 orientation 때문에 다른 입력까지 버리지 않습니다. 끊긴 유효 구간을
   이어 붙이지 않으며, 남은 프레임이 window 길이보다 적은 시작점에는 padding하지 않습니다. 임계값을 크게 바꾸면
   긴 dropout을 가짜 움직임으로 메울 수 있으므로 gap 보고서를 먼저 확인합니다.
 - mocap quaternion은 보존하지만 XYZ target의 필수 조건은 아닙니다. 무효 rotation은
@@ -184,42 +185,43 @@ mocap 위치의 유효성 검사는 유지합니다. 측정 정확도나 시간 
 
 ### IMU 좌표계와 중력: 추측해서 보정하지 않음
 
-`acc_sensor`는 ROS Imu의 sensor-local 가속도에 `imu_acc_scale_to_mps2`(기본 1)를 곱한 값입니다.
-`imu_quat`는 ROS `xyzw` 순서의 sensor → IMU reference 회전을 가정합니다.
-`ori = C @ R(imu_quat)`, `acc = ori @ acc_sensor + gravity_vector`를 사용합니다.
-각속도 `gyro`는 sensor-local rad/s를 유지하며, 공통 reference 회전 `C`를 적용하지 않습니다.
+`acc_sensor`는 ROS Imu에 기록된 sensor-local 가속도에 `imu_acc_scale_to_mps2`를 곱한 값입니다.
+**새 입력 `x`는 이 로컬 가속도를 그대로 사용**하며, orientation으로 회전시키지 않습니다.
+`gyro`도 sensor-local rad/s입니다. `imu_quat`는 ROS xyzw의 sensor → reference 회전을 가정합니다.
+`R = Rz(yaw) @ Ry(pitch) @ Rx(roll)` 규칙으로 roll/pitch/yaw를 한 번 변환해 저장합니다.
 
-- 기본 `C`는 적용하지 않습니다(`imu_reference_to_mocap: null`). 출력 frame은 `imu_reference`로
-  명시하며 mocap과 공통 frame으로 보정되었다고 간주하지 않습니다. 네 IMU의 reference도 공통이어야 합니다.
-- IMU reference → mocap의 실제 회전행렬을 알고 있을 때만 `imu_reference_to_mocap`을 설정합니다.
-  이는 공통 reference 축 보정이며 센서별 부착 orientation calibration을 자동 해결하지 않습니다.
-- `gravity_vector: null`이면 중력을 더하거나 빼지 않습니다. 정지 시 가속도가 0에 가까운
-  이미 중력 제거된 신호인지, 약 9.81인 specific force인지 먼저 확인해야 합니다.
-  특정 축 체계에서 specific force인 것이 확인되면 예를 들어 ENU 출력에서
-  `gravity_vector: [0, 0, -9.80665]`를 더해 운동 가속도로 바꿀 수 있습니다.
-- driver가 이미 reference-frame 가속도를 발행한다면 위 sensor-local 가정을 그대로 사용하면
-  안 됩니다. driver 설정/추출 로직을 확인해야 합니다.
+`imu_reference_to_mocap`과 `gravity_vector`는 기존 `ori`, `acc` 보관 배열에만 적용합니다.
+입력 `x`, `imu_rpy`, trunk GT에는 사용하지 않습니다. 별도 보관한 `acc`를 새 학습 입력으로 넣지 않습니다.
+Reference Z가 수직축이고 회전 방향이 이 규칙과 일치하면 yaw 제외 후 기울기는 heading에 불변입니다.
+ROS 발행 코드의 축 변환과 센서 motion offset 적용 여부는 이 변환기가 추정하지 않습니다.
+특히 `linear_acceleration`이라는 필드명만으로 중력이 포함됐는지/제거됐는지는 판단하지 않습니다.
 
-기본 결과는 원 측정 정의를 보존하는 초기 학습 데이터입니다. 정확한 자세 모델 성능을
-평가하기 전에 단위, timing offset, orientation reference와 gravity 설정을 검증하세요.
-논문의 완전한 IMUPoser 전처리/사전학습 가중치와 동일하다고 주장하지 않습니다.
+Trunk GT는 mocap world z=0을 바닥으로 하여 `[Trunk_world_z, vx_body, vy_body, vz_body]`로 저장합니다.
+속도는 **world 위치를 미분한 뒤** Trunk orientation의 역회전으로 몸통 좌표계에 옮깁니다.
+Bag 전체의 연속 유효 위치 구간에서 중앙 차분(양끝은 단측 차분)을 수행한 뒤 윈도우로 자릅니다.
+겹치는 윈도우에서 같은 timestamp의 GT가 동일합니다. 결측 위치를 가로질러 미분하지 않습니다.
+Trunk orientation이 무효이면 속도 mask만 false이고 위치가 유효한 높이 GT는 유지합니다.
+`target_segments`에 Trunk가 없으면 이 head의 GT mask는 모두 false입니다.
 
 ## NPZ 계약
 
 `np.load(path, allow_pickle=False)`로 읽습니다. 모든 배열은 numeric/bool/unicode이며
-pickle object는 없습니다. `T=50`, `J=15`가 기본이며 현재 schema_version은 **2**입니다.
-Schema 1의 48차원 x는 현재 `posture_estimator`에서 별도 저장된 gyro를 추가해 60차원으로 읽을 수 있습니다.
+pickle object는 없습니다. `T=50`, `J=15`가 기본이며 현재 schema_version은 **3**입니다.
+이전 schema 1/2의 48/60열 NPZ는 원본 bag에서 `--overwrite`로 재생성해야 합니다.
+학습 중 변환은 하지 않으며, 두 입력 모드가 같은 36열 NPZ를 사용합니다.
 
 | key | shape / dtype | 내용 |
 |---|---|---|
-| `x` | `[T,60]` float32 | acc/feature_acc_divisor 12값, sensor-local gyro 12값, 회전행렬 36값 순서 |
+| `x` | `[T,36]` float32 | 센서별 `[ax,ay,az]/feature_acc_divisor`, `[gx,gy,gz]` rad/s, `[roll,pitch,yaw]` rad의 9열씩 |
 | `y` | `[T,J*3]` float32 | Pelvis 원점을 뺀 segment XYZ, meter |
-| `acc`, `ori` | `[T,4,3]`, `[T,4,3,3]` float32 | feature 생성에 사용된 입력 |
+| `acc`, `ori` | `[T,4,3]`, `[T,4,3,3]` float32 | 기존 reference 변환 보관 배열; 새 `x` 생성에는 사용하지 않음 |
+| `imu_rpy`, `imu_orientation_valid` | `[T,4,3]` float32, `[T,4]` bool | reference 기준 ZYX Euler(rad) 및 orientation 유효 mask |
+| `trunk_motion`, `trunk_motion_valid` | `[T,4]` float32 / bool | 높이(m), 몸통 vx/vy/vz(m/s) 및 성분별 유효 mask |
 | `acc_sensor`, `imu_quat` | `[T,4,3]`, `[T,4,4]` float32 | resample된 sensor 가속도와 원 reference quaternion |
 | `gyro`, `gyro_valid` | `[T,4,3]`, `[T,4]` | sensor-local rad/s 및 유효 mask; 저장 window는 모두 true |
 | `mocap_pos`, `mocap_quat` | `[T,J,3]`, `[T,J,4]` float32 | 측정 원점 위치 및 xyzw orientation |
 | `pose`, `root_pos` | `[T,J,3]`, `[T,3]` float32 | root-relative target, 원 Pelvis 위치 |
-| `imu_valid`, `mocap_valid` | `[T,4]`, `[T,J]` bool | 저장된 window에서는 모두 true |
+| `imu_valid`, `mocap_valid` | `[T,4]`, `[T,J]` bool | 로컬 가속도/모캡 위치 mask; 저장 window에서는 모두 true |
 | `mocap_orientation_valid` | `[T,J]` bool | orientation 유효 여부 |
 | `time_ns`, `time` | `[T]` int64 / float64 | 선택 시간축의 절대 ns / bag 공통구간 시작 대비 초 |
 | `imu_names`, `segment_names` | `[4]`, `[J]` unicode | 고정 순서 |
@@ -239,7 +241,9 @@ import numpy as np
 import torch
 
 with np.load('dataset/example.npz', allow_pickle=False) as data:
-    x = torch.from_numpy(data['x'].copy())  # [50, 60]
+    stored = data['x']  # [50,36], 항상 전체 값 저장
+    keep = [9 * sensor + c for sensor in range(4) for c in range(8)]  # yaw 4열 제외
+    x = torch.from_numpy(stored[:, keep].copy())  # [50,32], orientation 전체 제외는 range(6)
     y = torch.from_numpy(data['y'].copy())  # [50, 45]
     metadata = json.loads(str(data['metadata_json']))
 ```

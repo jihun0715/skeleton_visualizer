@@ -15,6 +15,7 @@ from .alignment import choose_group
 from .config import Config, IMU_NAMES
 from .discovery import discover, encoded_component
 from .reader import read_bag
+from .kinematics import INPUT_LAYOUT, EULER_CONVENTION, TRUNK_DEFINITION
 
 
 def json_text(value):
@@ -94,9 +95,12 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
         'manifest': manifest_path.relative_to(output).as_posix(),
         'imu_names': list(IMU_NAMES), 'segment_names': config.target_segments,
         'target_definition': 'mocap segment origins minus Pelvis origin; NOT anatomical joint centers',
-        'orientation_frame': 'mocap' if config.imu_reference_to_mocap is not None else 'imu_reference',
+        'orientation_frame': 'imu_reference',
+        'archive_orientation_frame': 'mocap' if config.imu_reference_to_mocap is not None else 'imu_reference',
         'quaternion_order': 'xyzw',
-        'input_layout': 'reference_acceleration[12]/acc_divisor,sensor_gyro_rad_s[12],orientation_matrix[36]',
+        'input_layout': INPUT_LAYOUT,
+        'imu_euler_convention': EULER_CONVENTION,
+        'trunk_definition': TRUNK_DEFINITION,
         'selection': chosen.report, 'candidates': candidates, 'warnings': warnings,
         'topic_diagnostics': {name: stream.diagnostics() for name, stream in
                               {**bag.imu, **bag.poses}.items()},
@@ -121,6 +125,9 @@ def convert_one(path, root, output, prefix, config, overwrite=False):
                 'end_exclusive_ns': int(chosen.arrays['time_ns'][lo]) + round(config.window_seconds * 1e9),
                 'config': config.to_dict(), 'target_definition': metadata['target_definition'],
                 'orientation_frame': metadata['orientation_frame'],
+                'archive_orientation_frame': metadata['archive_orientation_frame'],
+                'input_layout': INPUT_LAYOUT, 'imu_euler_convention': EULER_CONVENTION,
+                'trunk_definition': TRUNK_DEFINITION,
             }
             payload = {key: value[lo:hi] for key, value in chosen.arrays.items()}
             payload.update({

@@ -14,6 +14,8 @@ import numpy as np
 from .transforms import TARGET_TRANSFORM, normalize_pose_yaw
 from .labels import label_from_path, summarize_labels
 from .rotations import quaternion_matrices
+from .imu import INPUT_LAYOUT, EULER_CONVENTION, input_columns
+from .trunk import TRUNK_DEFINITION
 
 
 IMU_NAMES = ("LThigh", "RThigh", "LShank", "RShank")
@@ -24,7 +26,7 @@ SEGMENT_NAMES = (
 )
 _FEATURE_CONFIG_KEYS = (
     "mocap_position_unit", "imu_acc_scale_to_mps2", "feature_acc_divisor",
-    "imu_reference_to_mocap", "gravity_vector", "time_source",
+    "time_source",
     "imu_time_offset_seconds", "mocap_time_offset_seconds",
 )
 
@@ -100,37 +102,22 @@ def _feature_config(metadata: dict, config: dict) -> dict:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"config.{key} must be a finite number.")
         features[key] = float(value)
-    rotation = features["imu_reference_to_mocap"]
-    if rotation is not None:
-        matrix = np.asarray(rotation, dtype=float)
-        if matrix.shape != (3, 3) or not np.isfinite(matrix).all() or not (
-            np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-6)
-            and np.isclose(np.linalg.det(matrix), 1.0, atol=1e-6)
-        ):
-            raise ValueError("config.imu_reference_to_mocap must be null or a 3x3 rotation matrix.")
-        features["imu_reference_to_mocap"] = matrix.tolist()
-    gravity = features["gravity_vector"]
-    if gravity is not None:
-        vector = np.asarray(gravity, dtype=float)
-        if vector.shape != (3,) or not np.isfinite(vector).all():
-            raise ValueError("config.gravity_vector must be null or a finite 3-vector.")
-        features["gravity_vector"] = vector.tolist()
-    expected_frame = "mocap" if rotation is not None else "imu_reference"
-    if metadata.get("orientation_frame") != expected_frame:
-        raise ValueError(f"orientation_frame must be {expected_frame!r} for the recorded calibration.")
     definition = metadata.get("target_definition")
     if not isinstance(definition, str) or not definition:
         raise ValueError("metadata_json.target_definition must describe the position targets.")
-    features["orientation_frame"] = expected_frame
+    features["acceleration_frame"] = "sensor_local"
+    features["gyro_frame"] = "sensor_local"
     features["target_definition"] = definition
     return features
 
 
-def _load_window(path: Path) -> tuple[dict, dict]:
+def _load_window(path: Path, imu_orientation="none") -> tuple[dict, dict]:
+    columns = input_columns(imu_orientation)
     try:
         with np.load(path, allow_pickle=False) as data:
             required = {"x", "y", "time_ns", "imu_names", "segment_names", "sample_rate_hz", "metadata_json",
-                        "gyro", "gyro_valid", "mocap_quat", "mocap_orientation_valid"}
+                        "gyro", "gyro_valid", "imu_valid", "imu_orientation_valid", "mocap_valid",
+                        "mocap_quat", "mocap_orientation_valid", "trunk_motion", "trunk_motion_valid"}
             missing = required - set(data.files)
             if missing:
                 raise ValueError(f"missing NPZ fields {sorted(missing)}; regenerate with dataset_forming.")
@@ -140,8 +127,14 @@ def _load_window(path: Path) -> tuple[dict, dict]:
             metadata = json.loads(raw_metadata.item(), parse_constant=_reject_json_constant)
             if not isinstance(metadata, dict) or not isinstance(metadata.get("config"), dict):
                 raise ValueError("metadata_json and metadata_json.config must be JSON objects.")
-            if type(metadata.get("schema_version")) is not int or metadata["schema_version"] not in (1, 2):
-                raise ValueError("unsupported dataset schema_version; expected dataset_forming schema 1 or 2.")
+            if type(metadata.get("schema_version")) is not int or metadata["schema_version"] != 3:
+                raise ValueError("Expected dataset_forming schema 3 (36 columns and whole-bag trunk GT). "
+                                 "Regenerate old 48/60-column NPZ files with dataset_forming --overwrite; "
+                                 "the loader does not convert orientations or differentiate window targets.")
+            for key, value in (("input_layout", INPUT_LAYOUT), ("imu_euler_convention", EULER_CONVENTION),
+                               ("trunk_definition", TRUNK_DEFINITION)):
+                if metadata.get(key) != value:
+                    raise ValueError(f"Unsupported or missing {key}; regenerate with dataset_forming.")
             config = metadata["config"]
             imu_names = _names(data["imu_names"], "imu_names")
             if imu_names != list(IMU_NAMES):
@@ -163,12 +156,15 @@ def _load_window(path: Path) -> tuple[dict, dict]:
             frames = round(frames_float)
             if frames < 2 or not math.isclose(frames_float, frames, rel_tol=0.0, abs_tol=1e-8):
                 raise ValueError("sample_rate_hz * window_seconds must be an integer of at least 2 frames.")
-            stored_dim = 48 if metadata["schema_version"] == 1 else 60
-            x = _finite_float(data["x"], (frames, stored_dim), "x")
+            stored = data["x"]
+            if stored.shape != (frames, 36) or stored.dtype.kind != "f":
+                raise ValueError("x must be floating [T,36]: four [acc3,gyro3,roll,pitch,yaw] blocks")
+            # One fixed column selection. Discarded orientation values are not
+            # transformed, normalized, or consulted for input validity.
+            x = _finite_float(stored[:, columns], (frames, len(columns)), "selected x")
             gyro = _finite_float(data["gyro"], (frames, 4, 3), "gyro").reshape(frames, 12)
-            if stored_dim == 48:
-                x = np.concatenate((x[:, :12], gyro, x[:, 12:]), axis=1)
-            elif not np.allclose(x[:, 12:24], gyro, rtol=1e-6, atol=1e-7):
+            if not np.allclose(x.reshape(frames, 4, -1)[..., 3:6].reshape(frames, 12), gyro,
+                               rtol=1e-6, atol=1e-7):
                 raise ValueError("x gyro channels disagree with sensor-frame gyro in rad/s")
             y = _finite_float(data["y"], (frames, len(segments) * 3), "y").reshape(frames, len(segments), 3)
             root_index = segments.index("Pelvis")
@@ -192,6 +188,7 @@ def _load_window(path: Path) -> tuple[dict, dict]:
             for key, count, required_valid in (
                 ("imu_valid", 4, True), ("mocap_valid", len(segments), True),
                 ("gyro_valid", 4, True), ("mocap_orientation_valid", len(segments), False),
+                ("imu_orientation_valid", 4, imu_orientation == "no_yaw"),
             ):
                 if key in data:
                     mask = data[key]
@@ -204,9 +201,20 @@ def _load_window(path: Path) -> tuple[dict, dict]:
             if quaternion.shape != (frames, len(segments), 4) or quaternion.dtype.kind != "f":
                 raise ValueError("mocap_quat must be floating [T,J,4] xyzw")
             orientation = quaternion_matrices(quaternion, orientation_valid)
+            trunk_valid = data["trunk_motion_valid"].copy()
+            trunk = data["trunk_motion"]
+            if trunk_valid.shape != (frames, 4) or trunk_valid.dtype != np.bool_:
+                raise ValueError("trunk_motion_valid must be boolean [T,4]")
+            if trunk.shape != (frames, 4) or trunk.dtype.kind != "f":
+                raise ValueError("trunk_motion must be floating [T,4]")
+            if not np.all(trunk_valid[:, 1:] == trunk_valid[:, 1:2]):
+                raise ValueError("Trunk velocity components must share a validity mask")
+            trunk = _finite_float(np.where(trunk_valid, trunk, 0.0), (frames, 4), "trunk_motion")
             schema = {
-                "schema_version": 2, "input_dim": 60,
-                "input_layout": "reference_acceleration[12]/acc_divisor,sensor_gyro_rad_s[12],orientation_matrix[36]",
+                "schema_version": 3, "stored_input_dim": 36, "input_dim": len(columns),
+                "input_layout": INPUT_LAYOUT, "input_columns": columns.tolist(),
+                "imu_orientation": imu_orientation, "imu_euler_convention": EULER_CONVENTION,
+                "trunk_definition": copy.deepcopy(TRUNK_DEFINITION),
                 "orientation_target": "segment-to-normalized-frame rotation matrices; quaternion source xyzw",
                 "imu_names": imu_names, "segment_names": segments,
                 "sample_rate_hz": rate, "window_frames": frames,
@@ -218,6 +226,7 @@ def _load_window(path: Path) -> tuple[dict, dict]:
             orientation[~orientation_valid] = np.eye(3, dtype=np.float32)
             return {"x": x, "y": y, "orientation": orientation,
                     "orientation_valid": orientation_valid,
+                    "trunk_motion": trunk, "trunk_motion_valid": trunk_valid,
                     "time_ns": time_ns.copy(), "metadata": metadata}, schema
     except (OSError, ValueError, KeyError, TypeError, OverflowError, EOFError, zipfile.BadZipFile) as error:
         raise ValueError(f"{path}: {error}") from error
@@ -235,16 +244,18 @@ def _check_schema(actual: dict, expected: dict, path: Path) -> None:
 class WindowDataset:
     """Lazily validate and read windows, checking only the first file at startup."""
 
-    def __init__(self, paths: Sequence[Path], expected_schema: dict | None = None):
+    def __init__(self, paths: Sequence[Path], expected_schema: dict | None = None, *, imu_orientation=None):
+        if expected_schema is not None and not isinstance(expected_schema, dict):
+            raise ValueError("expected_schema must be a checkpoint dataset schema dictionary.")
+        self.imu_orientation = (expected_schema.get("imu_orientation", "none") if expected_schema
+                                and imu_orientation is None else ("none" if imu_orientation is None else imu_orientation))
         self.paths = [Path(path).expanduser().resolve() for path in paths]
         if not self.paths:
             raise ValueError("WindowDataset needs at least one NPZ window.")
         self.labels = [label_from_path(path) for path in self.paths]
         self.label_summary = summarize_labels(self.labels)
-        _, self.schema = _load_window(self.paths[0])
+        _, self.schema = _load_window(self.paths[0], self.imu_orientation)
         if expected_schema is not None:
-            if not isinstance(expected_schema, dict):
-                raise ValueError("expected_schema must be a checkpoint dataset schema dictionary.")
             _check_schema(self.schema, expected_schema, self.paths[0])
 
     def __len__(self) -> int:
@@ -252,7 +263,7 @@ class WindowDataset:
 
     def read_window(self, index: int) -> dict:
         """Return NumPy features, positions, rotations/mask, timestamps and metadata."""
-        window, schema = _load_window(self.paths[index])
+        window, schema = _load_window(self.paths[index], self.imu_orientation)
         _check_schema(schema, self.schema, self.paths[index])
         return window
 
@@ -266,6 +277,8 @@ class WindowDataset:
             "y": torch.from_numpy(window["y"]),
             "orientation": torch.from_numpy(window["orientation"]),
             "orientation_valid": torch.from_numpy(window["orientation_valid"]),
+            "trunk_motion": torch.from_numpy(window["trunk_motion"]),
+            "trunk_motion_valid": torch.from_numpy(window["trunk_motion_valid"]),
             "time_ns": torch.from_numpy(window["time_ns"]),
             "index": index,
             "task": label.task,

@@ -126,7 +126,11 @@ def plot_training_history(history, path, *, title="Training history"):
         series.extend((("orientation_error_deg", "Orientation error (deg)"),
                        ("lower_body_orientation_error_deg", "Lower-body orientation (deg)"),
                        ("loss_orientation", "Orientation chordal loss")))
-    rows = len(series) // 3
+    if any("trunk_height_m_mae" in (entry.get("train") or {}) for entry in history):
+        series.extend((("trunk_height_m_mae", "Trunk height MAE (m)"),
+                       ("trunk_velocity_mps_mae", "Body velocity coordinate MAE (m/s)"),
+                       ("loss_trunk", "Trunk height + velocity MSE")))
+    rows = (len(series) + 2) // 3
     figure = _figure((15, 4.5 * rows))
     axes = figure.subplots(rows, 3, squeeze=False).reshape(-1)
     for axis, (key, label) in zip(axes, series):
@@ -167,6 +171,23 @@ def plot_orientation_diagnostics(rotations, names, times, directory, title):
     return _save(figure, Path(directory) / "orientation_error.png")
 
 
+def plot_trunk_diagnostics(motion, times, directory, title):
+    figure = _figure((12, 7))
+    axes = figure.subplots(2, 2).reshape(-1)
+    for component, (axis, label) in enumerate(zip(axes, ("Height above world Z=0 (m)",
+                                                        "Body vx (m/s)", "Body vy (m/s)", "Body vz (m/s)"))):
+        valid = motion["trunk_motion_valid"][:, component]
+        axis.plot(times, np.where(valid, motion["target_trunk_motion"][:, component], np.nan),
+                  color=GT_COLOR, label="GT")
+        axis.plot(times, motion["prediction_trunk_motion"][:, component],
+                  color=PREDICTION_COLOR, linestyle="--", label="Prediction")
+        axis.set(xlabel="Time in clip (s)", ylabel=label)
+        axis.legend()
+        axis.grid(alpha=0.2)
+    figure.suptitle(f"{title} — trunk motion; overlapping predictions averaged")
+    return _save(figure, Path(directory) / "trunk_motion.png")
+
+
 def export_visualizations(collector, schema, output, visualization_output, up_axis, metrics, history, epoch, *,
                           show_orientation=True, orientation_arrow_length_m=0.06):
     """Save every clip/report before the caller opens a blocking GUI window."""
@@ -189,6 +210,7 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
         "orientation_arrows": {"enabled": show_orientation, "length_m": orientation_arrow_length_m,
                                "axes": "local X/Y/Z with lengths 1.0/0.8/0.6; blue GT, orange prediction"},
         "target_transform": schema["target_transform"],
+        "trunk_definition": schema.get("trunk_definition"),
         "all_test_per_segment_error": str(summary),
         "training_curves": str(training) if training else None,
         "checkpoint_epoch": epoch, "clips": [],
@@ -197,6 +219,7 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
         target, prediction, times = clip.arrays()
         heads = clip.head_arrays()
         rotations = clip.orientation_arrays()
+        motion = clip.trunk_arrays()
         label = Path(clip.source[0]).name if clip.source[0] else clip.directory.name
         print(f"Export visualization {number}/{len(collector.clips)}: {label}", flush=True)
         safe_label = re.sub(r"[^\w.-]+", "_", label)[:80] or "bag"
@@ -206,6 +229,8 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
         if rotations:
             files["orientation_error"] = str(plot_orientation_diagnostics(
                 rotations, schema["segment_names"], times, directory, label))
+        if motion:
+            files["trunk_motion"] = str(plot_trunk_diagnostics(motion, times, directory, label))
         preview_path = output / ("preview.npz" if number == 1 else f"preview_{number:02d}.npz")
         np.savez_compressed(
             preview_path, target_pose=target, pred_pose=prediction, time=times,
@@ -213,6 +238,10 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             segment_names=np.asarray(schema["segment_names"]),
             target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
             source_json=np.asarray(json.dumps(clip.metadata)),
+            **({"pred_trunk_motion": motion["prediction_trunk_motion"],
+                "target_trunk_motion": motion["target_trunk_motion"],
+                "trunk_motion_valid": motion["trunk_motion_valid"],
+                "trunk_definition_json": np.asarray(json.dumps(schema["trunk_definition"]))} if motion else {}),
             **({"balance_probabilities": heads["balance_probabilities"],
                 "balance_classes": np.asarray(BALANCE_CLASSES), "pred_energy": heads["energy"]} if heads else {}),
             **({"pred_orientation": rotations["prediction_orientation"],
@@ -225,7 +254,7 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             destination = base if number == 1 else base.with_name(f"{base.stem}_{number:02d}{base.suffix}")
             figure, _ = visualize_sequence(
                 target, prediction, schema["segment_names"], times=times,
-                **heads, **rotations, show_orientation=show_orientation,
+                **heads, **rotations, **motion, show_orientation=show_orientation,
                 orientation_arrow_length_m=orientation_arrow_length_m,
                 sample_rate_hz=schema["sample_rate_hz"], up_axis=up_axis,
                 title=f"{label}: pelvis-relative, yaw-normalized pose", output=destination, show=False,

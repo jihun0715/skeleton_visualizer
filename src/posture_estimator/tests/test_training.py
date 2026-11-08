@@ -14,6 +14,7 @@ from posture_estimator.noise import NoiseConfig, apply_window_noise
 from posture_estimator.data import WindowDataset
 from posture_estimator.runtime import load_checkpoint, make_loader, run_epoch
 from posture_estimator.transforms import TARGET_TRANSFORM, normalize_pose_yaw
+from posture_estimator.imu import input_columns
 from posture_estimator.test import main as evaluate_main
 from posture_estimator.train import main as train_main
 from test_data import save_window, window_payload
@@ -38,7 +39,7 @@ def test_nonzero_root_index_is_exact_zero_and_nonroot_loss_trains_backbone():
     config = ModelConfig(num_segments=4, root_index=2, embedding_size=8,
                          hidden_size=6, num_layers=2, dropout=0.0)
     model = PoseEstimator(config)
-    inputs = torch.randn(2, 5, 60)
+    inputs = torch.randn(2, 5, 24)
     prediction = model(inputs)["pose"]
     assert prediction.shape == (2, 5, 4, 3)
     assert torch.count_nonzero(prediction[:, :, 2]) == 0
@@ -110,7 +111,7 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     training = tmp_path / "training" / "bag"
     validation = tmp_path / "validation" / "bag"
     testing = tmp_path / "testing" / "bag"
-    segments = ("LThigh", "Pelvis", "LShank", "RThigh")
+    segments = ("LThigh", "Pelvis", "Trunk", "RThigh")
     payload = window_payload(segments=segments, frames=6)
     for directory, count in ((training, 2), (validation, 1), (testing, 2)):
         for index in range(count):
@@ -153,7 +154,7 @@ def test_train_resume_evaluate_predictions_and_headless_overlay(tmp_path, capsys
     assert checkpoint["history"][0]["validation"]["noise_augmentation"]["imu_noise"] is False
     assert (run / "best.pt").is_file()
     with torch.no_grad():
-        prediction_before = model(torch.from_numpy(payload["x"])[None])["pose"]
+        prediction_before = model(torch.from_numpy(payload["x"][:, input_columns('none')])[None])["pose"]
     assert torch.count_nonzero(prediction_before[:, :, 1]) == 0
 
     # Resume exercises safe checkpoint loading plus optimizer/RNG/history restoration.
@@ -267,8 +268,8 @@ def test_runtime_rotation_switch_seed_and_batch_independence(tmp_path):
     augmented, targets, result = capture(True, 42, 2)
     repeated, _, _ = capture(True, 42, 1)
     next_epoch, _, _ = capture(True, 43, 2)
-    assert torch.equal(clean[:, :, :12], augmented[:, :, :12])
-    assert not torch.equal(clean[:, :, 12:], augmented[:, :, 12:])
+    assert not torch.equal(clean.reshape(3, 4, 4, 6)[..., :3], augmented.reshape(3, 4, 4, 6)[..., :3])
+    assert not torch.equal(clean.reshape(3, 4, 4, 6)[..., 3:6], augmented.reshape(3, 4, 4, 6)[..., 3:6])
     assert torch.equal(augmented, repeated)
     assert not torch.equal(augmented, next_epoch)
     assert torch.equal(clean_targets, targets)
@@ -323,7 +324,7 @@ def test_runtime_noise_targets_metrics_and_batch_independence(tmp_path):
         expected_x, expected_y = apply_window_noise(
             original["x"], original["y"], config, root_index=schema["root_index"],
             acc_divisor=schema["feature_config"]["feature_acc_divisor"],
-            gravity_vector=schema["feature_config"]["gravity_vector"], seed=52, sample_index=index,
+            seed=52, sample_index=index,
         )
         np.testing.assert_array_equal(inputs[index].numpy(), expected_x)
         np.testing.assert_array_equal(noisy[index].numpy(), expected_y)

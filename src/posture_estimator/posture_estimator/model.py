@@ -32,7 +32,7 @@ def rotation_6d_to_matrix(value):
 
 @dataclass(frozen=True)
 class ModelConfig:
-    input_dim: int = 60
+    input_dim: int = 24
     num_segments: int = 15
     root_index: int = 0
     embedding_size: int = 512
@@ -80,7 +80,7 @@ class TemporalBackbone(nn.Module):
 
 
 class PoseEstimator(nn.Module):
-    """Shared backbone, frame-wise pose and window-level balance/energy heads."""
+    """Frame-wise pose/trunk motion and window-level balance/energy heads."""
 
     def __init__(self, config: ModelConfig):
         super().__init__()
@@ -93,6 +93,7 @@ class PoseEstimator(nn.Module):
                 self.pose_head.bias.new_tensor([1., 0., 0., 0., 1., 0.]).repeat(config.num_segments))
         self.balance_head = nn.Linear(self.backbone.output_dim, 3)
         self.energy_head = nn.Linear(self.backbone.output_dim, 1)
+        self.trunk_head = nn.Linear(self.backbone.output_dim, 4)
         self.register_buffer(
             "nonroot_indices",
             torch.tensor([i for i in range(config.num_segments) if i != config.root_index]),
@@ -113,6 +114,7 @@ class PoseEstimator(nn.Module):
         return {
             "pose": pose.index_copy(2, self.nonroot_indices, nonroot),
             "orientation": rotation_6d_to_matrix(rotation_6d),
+            "trunk_motion": self.trunk_head(features),
             "balance_logits": self.balance_head(pooled),
             "energy": 100.0 * torch.sigmoid(self.energy_head(pooled).squeeze(-1)),
         }

@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, fields
 import math
 
 import numpy as np
+from .imu import perturb_tilt
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ class NoiseConfig:
     def metadata(self, seed):
         return {**asdict(self), "seed": seed if self.mocap_noise or self.imu_noise else None,
                 "scope": "per-window constant offsets",
-                "rotation_model": "left-multiplicative IMU reference error"}
+                "rotation_model": "local right-multiplicative orientation error; no orientation noise in none mode"}
 
 
 def gaussian_so3(rng: np.random.Generator, std_degrees: float, count: int = 4) -> np.ndarray:
@@ -62,20 +63,22 @@ def gaussian_so3(rng: np.random.Generator, std_degrees: float, count: int = 4) -
 def apply_window_noise(features: np.ndarray, pose: np.ndarray, config: NoiseConfig, *,
                        root_index: int, acc_divisor: float, gravity_vector=None,
                        seed: int = 0, sample_index: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Return noisy [T,60] (or legacy [T,48]) features and [T,J,3] targets.
+    """Return noisy selected [T,24/32] features and [T,J,3] targets.
 
     Pose noise is added AFTER yaw normalization; Pelvis stays at zero. The
     offset is independent per segment/XYZ, so temporal velocities are preserved.
 
-    For orientation estimation error, R' = Q @ R. Because input acceleration
+    Current inputs: local acceleration noise is independent of orientation;
+    orientation error uses R' = R @ Q and affects selected tilt only.
+    For legacy helper inputs, R' = Q @ R. Because input acceleration
     was constructed as a = R @ a_sensor + g, apply a' = Q @ (a - g) + g.
     Independent acceleration noise is then added in the resulting reference
     frame, in m/s^2 before reapplying the dataset's feature_acc_divisor.
     Unlike transforms.py's right-multiplied mounting offsets, this models an
     erroneous orientation estimate with the sensor measurement held fixed.
     """
-    if features.ndim != 2 or features.shape[1] not in (48, 60):
-        raise ValueError("IMU features must have shape [T,48] or [T,60]")
+    if features.ndim != 2 or features.shape[1] not in (24, 32, 48, 60):
+        raise ValueError("IMU features must have shape [T,24] or [T,32] (legacy helpers: 48/60)")
     if pose.ndim != 3 or pose.shape[0] != features.shape[0] or pose.shape[-1] != 3:
         raise ValueError("Pose must have shape [T,J,3] with matching T")
     if not 0 <= root_index < pose.shape[1]:
@@ -103,6 +106,15 @@ def apply_window_noise(features: np.ndarray, pose: np.ndarray, config: NoiseConf
         noisy_pose += offset.astype(pose.dtype)[None]
 
     if config.imu_noise:
+        if features.shape[1] in (24, 32):
+            block = noisy_features.reshape(-1, 4, features.shape[1] // 4)
+            if features.shape[1] == 32 and config.imu_rot_noise_std_degrees > 0:
+                rotation = gaussian_so3(rng(1), config.imu_rot_noise_std_degrees)
+                block[..., 6:8] = perturb_tilt(block, rotation)
+            if config.imu_lin_noise_std_mps2 > 0:
+                offset = rng(2).normal(0.0, config.imu_lin_noise_std_mps2, size=(4, 3))
+                block[..., :3] += (offset / acc_divisor).astype(features.dtype)[None]
+            return noisy_features, noisy_pose
         if config.imu_rot_noise_std_degrees > 0:
             rotation = gaussian_so3(rng(1), config.imu_rot_noise_std_degrees)
             orientations = features[:, -36:].reshape(-1, 4, 3, 3)

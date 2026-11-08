@@ -1,3 +1,3 @@
 """Dataset construction independent of a running ROS installation."""
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3

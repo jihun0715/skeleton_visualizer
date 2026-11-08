@@ -6,6 +6,7 @@ import numpy as np
 
 from .config import Config
 from .reader import Bag
+from .kinematics import matrix_to_rpy, trunk_targets
 
 
 def interpolate(times, values, grid, max_gap_ns, quaternion=False, diagnostics=False):
@@ -120,7 +121,7 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
     grid = grid[grid <= end]
     gap = round(config.max_gap_seconds * 1e9)
     input_quality = []
-    sensor_acc, sensor_quat, gyro, iv, gv = [], [], [], [], []
+    sensor_acc, sensor_quat, gyro, iv, gv, ov = [], [], [], [], [], []
     for topic, (times, vector, quat, angular) in zip(config.imu_topics, imu):
         a, av, ad = interpolate(times, vector, grid, gap, diagnostics=True)
         q, qv, qd = interpolate(times, quat, grid, gap, quaternion=True, diagnostics=True)
@@ -133,11 +134,15 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
         sensor_acc.append(a * config.imu_acc_scale_to_mps2)
         sensor_quat.append(q)
         gyro.append(g)
-        iv.append(av & qv)
+        iv.append(av)
+        ov.append(qv)
         gv.append(valid_g)
     acc_sensor = np.stack(sensor_acc, axis=1)
     imu_quat = np.stack(sensor_quat, axis=1)
     ori = quaternion_matrix(imu_quat)
+    # Cache all three Euler channels independently of training input mode.
+    # Do not rotate local acceleration or gyro into a heading-dependent frame.
+    imu_rpy = matrix_to_rpy(ori)
     if config.imu_reference_to_mocap is not None:
         ori = np.asarray(config.imu_reference_to_mocap) @ ori
     acc = np.einsum('tsij,tsj->tsi', ori, acc_sensor)
@@ -155,30 +160,44 @@ def align_group(bag: Bag, group: str, config: Config) -> Aligned:
     position = np.stack(pos, axis=1)
     imu_valid, mocap_valid = np.stack(iv, axis=1), np.stack(pv, axis=1)
     gyro_valid = np.stack(gv, axis=1)
+    imu_orientation_valid = np.stack(ov, axis=1)
     valid = imu_valid.all(axis=1) & gyro_valid.all(axis=1) & mocap_valid.all(axis=1)
     root_index = config.target_segments.index('Pelvis')
     relative = position - position[:, root_index:root_index+1]
-    x = np.concatenate((acc.reshape(len(grid), 12) / config.feature_acc_divisor,
-                        np.stack(gyro, axis=1).reshape(len(grid), 12),
-                        ori.reshape(len(grid), 36)), axis=1)
+    x = np.concatenate((acc_sensor / config.feature_acc_divisor,
+                        np.stack(gyro, axis=1), imu_rpy), axis=-1).reshape(len(grid), 36)
+    mocap_quat = np.stack(pose_quat, axis=1)
+    mocap_orientation_valid = np.stack(qv, axis=1)
+    trunk = np.zeros((len(grid), 4))
+    trunk_valid = np.zeros(trunk.shape, dtype=bool)
+    if 'Trunk' in config.target_segments:
+        ti = config.target_segments.index('Trunk')
+        trunk, trunk_valid = trunk_targets(position[:, ti], quaternion_matrix(mocap_quat[:, ti]),
+                                          mocap_valid[:, ti], mocap_orientation_valid[:, ti], grid)
     size = config.window_frames
     windows, window_report = find_windows(valid, size, config.stride_frames)
     arrays = {
         'time_ns': grid,
         'time': (grid - grid[0]) / 1e9,
-        'acc_sensor': acc_sensor, 'imu_quat': imu_quat,
+        'acc_sensor': acc_sensor, 'imu_quat': imu_quat, 'imu_rpy': imu_rpy,
         'acc': acc, 'ori': ori, 'gyro': np.stack(gyro, axis=1),
-        'mocap_pos': position, 'mocap_quat': np.stack(pose_quat, axis=1),
+        'mocap_pos': position, 'mocap_quat': mocap_quat,
+        'trunk_motion': trunk, 'trunk_motion_valid': trunk_valid,
         'root_pos': position[:, root_index], 'pose': relative,
         'x': x, 'y': relative.reshape(len(grid), -1),
         'imu_valid': imu_valid, 'mocap_valid': mocap_valid,
         'gyro_valid': gyro_valid,
-        'mocap_orientation_valid': np.stack(qv, axis=1),
+        'imu_orientation_valid': imu_orientation_valid,
+        'mocap_orientation_valid': mocap_orientation_valid,
     }
     arrays = {k: v.astype(np.float32) if v.dtype.kind == 'f' and k != 'time' else v
               for k, v in arrays.items()}
-    if not np.isfinite(arrays['x'][valid]).all() or not np.isfinite(arrays['y'][valid]).all():
+    # An unused orientation must not discard good acceleration/gyro windows.
+    local_inputs = arrays['x'].reshape(len(grid), 4, 9)[..., :6]
+    if not np.isfinite(local_inputs[valid]).all() or not np.isfinite(arrays['y'][valid]).all():
         raise ValueError('학습 feature/target에서 float32 범위 초과가 발생했습니다.')
+    if not np.isfinite(arrays['trunk_motion'][arrays['trunk_motion_valid']]).all():
+        raise ValueError('Trunk target에서 float32 범위 초과가 발생했습니다.')
     report = {
         'group': group, 'topics': mapping,
         'overlap_start_ns': start, 'overlap_end_ns': end,

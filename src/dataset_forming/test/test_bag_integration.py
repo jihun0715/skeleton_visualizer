@@ -109,11 +109,11 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(detail['unavailable_orientation_count'], 78)
             with np.load(output / record['files'][0], allow_pickle=False) as data:
                 self.assertTrue(np.isfinite(data['x']).all())
-                np.testing.assert_allclose(data['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+                np.testing.assert_allclose(data['x'][0].reshape(4, 9)[:, :3].reshape(-1), [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
                 self.assertTrue(json.loads(str(data['metadata_json']))['config']['ignore_imu_covariance'])
 
     def test_covariance_override_still_rejects_invalid_values_and_gaps(self):
-        for fault in ('nan_acceleration', 'zero_quaternion', 'long_gap'):
+        for fault in ('nan_acceleration', 'long_gap'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
                 write_bag(root / 'rosbag2_bad', seconds=1.3, unavailable_all_imu=True, imu_fault=fault)
@@ -150,11 +150,13 @@ class IntegrationTests(unittest.TestCase):
                 self.assertTrue((output / record['manifest']).is_file())
                 self.assertEqual(target.name, 'Soccer_Mocap__accel-decel__100__take001__window00000.npz')
                 with np.load(target, allow_pickle=False) as data:
-                    self.assertEqual(data['x'].shape, (50, 60))
+                    self.assertEqual(data['x'].shape, (50, 36))
                     self.assertEqual(data['y'].shape, (50, 45))
                     self.assertEqual(data['x'].dtype, np.float32)
                     self.assertEqual(data['time_ns'].dtype, np.int64)
-                    np.testing.assert_allclose(data['x'][0, :12], [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+                    np.testing.assert_allclose(data['x'][0].reshape(4, 9)[:, :3].reshape(-1), [1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0])
+                    self.assertEqual(data['trunk_motion'].shape, (50, 4))
+                    self.assertTrue(data['trunk_motion_valid'].all())
                     np.testing.assert_allclose(data['pose'][:, 9, 1], .9, atol=1e-6)
                     np.testing.assert_allclose(data['pose'][:, :, 0], 0, atol=1e-6)
                     self.assertTrue(data['imu_valid'].all())
@@ -163,27 +165,29 @@ class IntegrationTests(unittest.TestCase):
                     for key in data.files:
                         self.assertNotEqual(data[key].dtype.kind, 'O')
 
-    def test_saves_later_windows_after_bad_first_window(self):
+    def test_orientation_dropout_is_saved_with_mask_without_dropping_local_input_windows(self):
         with tempfile.TemporaryDirectory() as temp:
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
             write_bag(root / 'rosbag2_later', seconds=1.3, unavailable_orientation_until=.2)
             report = run(root, output, Config(ignore_imu_covariance=False), log=lambda _: None)
             self.assertEqual(report['failed_bags'], 0)
-            self.assertEqual(report['total_windows'], 6)
+            self.assertEqual(report['total_windows'], 16)
             record = report['bags'][0]
             self.assertEqual(record['selection']['candidate_windows'], 16)
-            self.assertEqual(len(list(output.rglob('*.npz'))), 6)
-            for start, name in zip(range(10, 16), record['files']):
+            self.assertEqual(len(list(output.rglob('*.npz'))), 16)
+            for start, name in enumerate(record['files']):
                 self.assertTrue(name.endswith(f'__window{start:05d}.npz'))
                 with np.load(output / name, allow_pickle=False) as data:
-                    self.assertEqual(data['x'].shape, (50, 60))
+                    self.assertEqual(data['x'].shape, (50, 36))
                     self.assertTrue(data['imu_valid'].all())
+                    self.assertEqual(bool(data['imu_orientation_valid'].all()), start >= 10)
                     self.assertEqual(json.loads(str(data['metadata_json']))['start_frame'], start)
 
     def test_zero_windows_logs_the_blocking_topic_and_condition(self):
         with tempfile.TemporaryDirectory() as temp:
             root, output = Path(temp) / 'bags', Path(temp) / 'dataset'
-            write_bag(root / 'rosbag2_bad_orientation', seconds=1.3, unavailable_orientation_until=10)
+            write_bag(root / 'rosbag2_bad_orientation', seconds=1.3, unavailable_orientation_until=10,
+                      imu_fault='nan_acceleration')
             logs = []
             report = run(root, output, Config(ignore_imu_covariance=False), log=logs.append)
             self.assertEqual(report['failed_bags'], 0)

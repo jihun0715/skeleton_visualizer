@@ -32,7 +32,7 @@ def evaluate(args):
     criterion = MultiTaskLoss(schema["root_index"], schema["sample_rate_hz"],
                              checkpoint["train_config"]["velocity_weight"],
                              **{key: checkpoint["train_config"][key]
-                                for key in ("pose_weight", "balance_weight", "energy_weight", "orientation_weight")})
+                                for key in ("pose_weight", "balance_weight", "energy_weight", "orientation_weight", "trunk_weight")})
     output = args.output.expanduser().resolve()
     if output.exists() and any(output.iterdir()):
         raise ValueError(f"Output directory is not empty: {output}. Change output in the test config.")
@@ -51,6 +51,9 @@ def evaluate(args):
         rotations = {"prediction_orientation": batch["pred_orientation"],
                      "target_orientation": batch["orientation"].numpy(),
                      "orientation_valid": batch["orientation_valid"].numpy()}
+        motion = {"prediction_trunk_motion": batch["pred_trunk_motion"],
+                  "target_trunk_motion": batch["trunk_motion"].numpy(),
+                  "trunk_motion_valid": batch["trunk_motion_valid"].numpy()}
         for row, index in enumerate(indices):
             label = dataset.labels[index]
             probabilities = heads["balance_probabilities"][row]
@@ -64,7 +67,7 @@ def evaluate(args):
                 "energy_prediction": float(heads["energy"][row]),
             })
         if preview:
-            preview.update(indices, predictions, targets, timestamps, head_predictions=heads, **rotations)
+            preview.update(indices, predictions, targets, timestamps, head_predictions=heads, **rotations, **motion)
         if args.save_predictions:
             for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
                 source = dataset.paths[index]
@@ -75,6 +78,10 @@ def evaluate(args):
                     pred_orientation=rotations["prediction_orientation"][row],
                     target_orientation=rotations["target_orientation"][row],
                     orientation_valid=rotations["orientation_valid"][row],
+                    pred_trunk_motion=motion["prediction_trunk_motion"][row],
+                    target_trunk_motion=motion["target_trunk_motion"][row],
+                    trunk_motion_valid=motion["trunk_motion_valid"][row],
+                    trunk_definition_json=np.asarray(json.dumps(schema["trunk_definition"])),
                     segment_names=np.asarray(schema["segment_names"]), source_file=np.asarray(str(source)),
                     target_transform_json=np.asarray(json.dumps(schema["target_transform"])),
                     balance_logits=heads["balance_logits"][row],
@@ -105,6 +112,7 @@ def evaluate(args):
     write_json(output / "metrics.json", result)
     print(json.dumps({key: result[key] for key in ("mpjpe_mm", "lower_body_mpjpe_mm", "coordinate_rmse_mm", "windows",
                                                   "orientation_error_deg", "lower_body_orientation_error_deg", "orientation_valid_count",
+                                                  "trunk_height_m_mae", "trunk_velocity_mps_mae",
                                                   "balance_accuracy", "balance_windows", "energy_mae", "energy_windows")}, indent=2))
     print(f"Metrics: {output / 'metrics.json'}")
     if preview:
@@ -123,7 +131,7 @@ def evaluate(args):
             first = next(iter(preview.clips.values()))
             target, prediction, times = first.arrays()
             visualize_sequence(target, prediction, schema["segment_names"], times=times,
-                               **first.head_arrays(), **first.orientation_arrays(),
+                               **first.head_arrays(), **first.orientation_arrays(), **first.trunk_arrays(),
                                show_orientation=args.visualize_orientation,
                                orientation_arrow_length_m=args.orientation_arrow_length_m,
                                sample_rate_hz=schema["sample_rate_hz"], up_axis=args.up_axis,

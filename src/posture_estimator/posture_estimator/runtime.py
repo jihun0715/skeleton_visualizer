@@ -19,6 +19,8 @@ from .model import ModelConfig, PoseEstimator
 from .noise import NoiseConfig, apply_energy_label_noise, apply_window_noise
 from .transforms import TARGET_TRANSFORM, randomize_imu_rotations
 from .rotations import OrientationMetrics
+from .trunk import TrunkMetrics, TRUNK_DEFINITION
+from .imu import INPUT_LAYOUT, EULER_CONVENTION, input_columns
 
 
 def seed_everything(seed: int):
@@ -69,6 +71,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
     saw_orientation = False
     multitask = isinstance(criterion, MultiTaskLoss)
     task_metrics = TaskMetrics() if multitask else None
+    trunk_metrics = TrunkMetrics()
+    trunk_totals = {"height": 0.0, "velocity": 0.0}
+    trunk_counts = {"height": 0, "velocity": 0}
     noise_config = noise_config if noise_config is not None else NoiseConfig()
     noisy_metrics = PoseMetrics(metrics.names, metrics.root_index) if noise_config.mocap_noise else None
     totals = {"total": 0.0, "position": 0.0, "velocity": 0.0}
@@ -96,7 +101,6 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                     apply_window_noise(window, pose, noise_config,
                                        root_index=schema["root_index"],
                                        acc_divisor=features["feature_acc_divisor"],
-                                       gravity_vector=features["gravity_vector"],
                                        seed=noise_seed, sample_index=int(index))
                     for window, pose, index in zip(inputs.numpy(), batch["y"].numpy(),
                                                    batch["index"].tolist())
@@ -125,7 +129,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                 losses = criterion(outputs, supervision, batch["balance_target"].to(device),
                                    energy_supervision.to(device), batch["energy_mask"].to(device),
                                    orientation_target=batch["orientation"].to(device),
-                                   orientation_valid=batch["orientation_valid"].to(device))
+                                   orientation_valid=batch["orientation_valid"].to(device),
+                                   trunk_target=batch["trunk_motion"].to(device),
+                                   trunk_valid=batch["trunk_motion_valid"].to(device))
             else:
                 losses = criterion(prediction, supervision)
             if not torch.isfinite(losses["total"]).item():
@@ -148,6 +154,14 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                 task_metrics.update(outputs["balance_logits"].detach().cpu().numpy(),
                                     outputs["energy"].detach().cpu().numpy(), batch["balance_target"].numpy(),
                                     clean_energy.numpy(), batch["energy_mask"].numpy())
+                if "trunk_motion" in outputs:
+                    trunk_metrics.update(outputs["trunk_motion"].detach().cpu().numpy(),
+                                         batch["trunk_motion"].numpy(), batch["trunk_motion_valid"].numpy())
+                    for key, mask in (("height", batch["trunk_motion_valid"][..., 0]),
+                                      ("velocity", batch["trunk_motion_valid"][..., 1:])):
+                        valid_count = int(mask.sum().item())
+                        trunk_counts[key] += valid_count
+                        trunk_totals[key] += losses[f"trunk_{key}"].detach().item() * valid_count
             metrics.update(prediction, target)
             if isinstance(outputs, dict) and "orientation" in outputs:
                 saw_orientation = True
@@ -170,6 +184,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                     postfix["balance_acc"] = f"{task_result['balance_accuracy']:.3f}"
                 if task_result["energy_mae"] is not None:
                     postfix["energy_mae"] = f"{task_result['energy_mae']:.2f}"
+                height_error = trunk_metrics.compute()["trunk_height_m_mae"]
+                if height_error is not None:
+                    postfix["height_m"] = f"{height_error:.3f}"
             progress.set_postfix(**postfix)
             if callback is not None:
                 # Preserve clean GT for timestamp merging and visual comparison.
@@ -185,6 +202,9 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
                                           "balance_probabilities": outputs["balance_logits"].detach().softmax(-1).cpu().numpy(),
                                           "energy": outputs["energy"].detach().cpu().numpy(),
                                       }}
+                    if "trunk_motion" in outputs:
+                        callback_batch = {**callback_batch,
+                                          "pred_trunk_motion": outputs["trunk_motion"].detach().cpu().numpy()}
                 callback(callback_batch, prediction.detach().cpu().numpy())
     result = metrics.compute()
     result.update(orientation_metrics.compute())
@@ -201,11 +221,22 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, grad_clip=1.0
             result[f"loss_{key}"] = value
             result["loss_total"] += getattr(criterion, f"{key}_weight") * (value or 0.0)
         result.update(task_metrics.compute())
+        result.update(trunk_metrics.compute())
+        if training and criterion.trunk_weight and any(not value for value in trunk_counts.values()):
+            raise ValueError("Trunk training requires valid world height and body-frame velocity GT. "
+                             "Check the Trunk mocap position/orientation and regenerate schema 3 NPZ files.")
+        result["loss_trunk"] = 0.0
+        for key in trunk_totals:
+            value = trunk_totals[key] / trunk_counts[key] if trunk_counts[key] else None
+            result[f"loss_trunk_{key}"] = value
+            result["loss_trunk"] += value or 0.0
+        result["loss_total"] += criterion.trunk_weight * result["loss_trunk"]
         result["energy_label_noise"] = {"enabled": training and energy_noise_std > 0,
                                         "std": energy_noise_std if training else 0.0,
                                         "seed": noise_seed if training and energy_noise_std > 0 else None,
                                         "clipped": False, "metrics_target": "clean energy labels"}
     result["target_transform"] = loader.dataset.schema["target_transform"]
+    result["imu_orientation"] = loader.dataset.schema.get("imu_orientation")
     result["rotation_augmentation"] = {
         "rotation_randomize": rotation_randomize,
         "rotation_max_degrees": rotation_max_degrees,
@@ -255,13 +286,19 @@ def load_checkpoint(path: Path):
     required = {"format_version", "model_config", "model_state", "schema", "train_config", "epoch"}
     if not isinstance(checkpoint, dict) or required - checkpoint.keys():
         raise ValueError("Not a posture_estimator checkpoint")
-    if checkpoint["format_version"] in (1, 2):
-        raise ValueError("This is an older 48-channel/pose-only checkpoint. 60-channel position+orientation models need a new training run "
+    if checkpoint["format_version"] in (1, 2, 3):
+        raise ValueError("This is an older 48/60-channel checkpoint. Local IMU inputs and the trunk head need a new training run "
                          "with resume=null and an empty output directory.")
-    if checkpoint["format_version"] != 3:
+    if checkpoint["format_version"] != 4:
         raise ValueError("Unsupported checkpoint format version")
-    if checkpoint["schema"].get("input_dim") != 60 or checkpoint["model_config"].get("input_dim") != 60:
-        raise ValueError("Checkpoint must use the 60-channel acceleration/gyro/orientation input")
+    schema = checkpoint["schema"]
+    columns = input_columns(schema.get("imu_orientation"))
+    if (schema.get("input_dim") != len(columns) or checkpoint["model_config"].get("input_dim") != len(columns)
+            or schema.get("input_columns") != columns.tolist() or schema.get("stored_input_dim") != 36
+            or schema.get("input_layout") != INPUT_LAYOUT or schema.get("imu_euler_convention") != EULER_CONVENTION
+            or schema.get("trunk_definition") != TRUNK_DEFINITION or schema.get("schema_version") != 3
+            or checkpoint["train_config"].get("imu_orientation") != schema["imu_orientation"]):
+        raise ValueError("Checkpoint input columns/mode or trunk target definition is inconsistent")
     if checkpoint["schema"].get("target_transform") != TARGET_TRANSFORM:
         raise ValueError(
             "Checkpoint targets are not compatible with pelvis/thigh yaw normalization. "

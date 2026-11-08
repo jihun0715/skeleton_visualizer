@@ -41,17 +41,21 @@ def train(args):
     checkpoint, restored_model = load_checkpoint(args.resume) if args.resume else (None, None)
     if checkpoint:
         check_resume_overrides(args, checkpoint)
-    training_data = WindowDataset(train_paths, expected_schema=checkpoint["schema"] if checkpoint else None)
+    mode = checkpoint["schema"]["imu_orientation"] if checkpoint else args.imu_orientation
+    training_data = WindowDataset(train_paths, expected_schema=checkpoint["schema"] if checkpoint else None,
+                                  imu_orientation=mode)
     validation_data = WindowDataset(val_paths, expected_schema=training_data.schema) if val_paths else None
     schema = training_data.schema
     settings = {key: getattr(args, key) for key in (
         "learning_rate", "weight_decay", "velocity_weight", "grad_clip", "seed",
-        "rotation_randomize", "rotation_max_degrees",
+        "rotation_randomize", "rotation_max_degrees", "imu_orientation",
         *NOISE_DEFAULTS,
         *MULTITASK_DEFAULTS,
     )}
     if checkpoint:
         settings = {**NOISE_DEFAULTS, **MULTITASK_DEFAULTS, **checkpoint["train_config"]}
+    if settings["trunk_weight"] and "Trunk" not in schema["segment_names"]:
+        raise ValueError("trunk_weight > 0 requires Trunk in dataset target_segments")
     noise_config = NoiseConfig.from_settings(settings)
     seed_everything(settings["seed"])
     config = ModelConfig(
@@ -62,7 +66,7 @@ def train(args):
     model = restored_model if checkpoint else PoseEstimator(config)
     model.to(device)
     criterion = MultiTaskLoss(schema["root_index"], schema["sample_rate_hz"], settings["velocity_weight"],
-                              **{key: settings[key] for key in ("pose_weight", "balance_weight", "energy_weight", "orientation_weight")})
+                              **{key: settings[key] for key in ("pose_weight", "balance_weight", "energy_weight", "orientation_weight", "trunk_weight")})
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], weight_decay=settings["weight_decay"])
     start_epoch, history, best = 0, [], None
     selection = "val_mpjpe_mm" if validation_data else "train_loss_pose"
@@ -101,6 +105,8 @@ def train(args):
     print(f"Device: {device} | train: {len(training_data)} windows | val: {len(val_paths)} windows")
     print(f"Input: {schema['window_frames']} x {schema['input_dim']} | target: {len(schema['segment_names'])} segment positions + orientations")
     print(f"Orientation loss weight: {settings['orientation_weight']} | masked SO(3) chordal MSE")
+    print(f"IMU orientation mode: {mode} | stored: 36 columns | network input: {schema['input_dim']} columns")
+    print(f"Trunk loss weight: {settings['trunk_weight']} | world-Z height (ground=0), body-frame vx/vy/vz")
     print(f"Path labels: {json.dumps(training_data.label_summary)}")
     for task in ("balance", "energy"):
         if training_data.label_summary[f"{task}_windows"] == 0:
@@ -134,7 +140,7 @@ def train(args):
             best = current
         history.append({"epoch": epoch, "train": train_result, "validation": val_result})
         state = {
-            "format_version": 3, "epoch": epoch, "model_config": model.config.to_dict(),
+            "format_version": 4, "epoch": epoch, "model_config": model.config.to_dict(),
             "model_state": model.state_dict(), "optimizer_state": optimizer.state_dict(),
             "schema": schema, "train_config": settings, "best_metric": best,
             "selection": selection, "history": history, "rng_state": torch.get_rng_state(),
@@ -152,6 +158,8 @@ def train(args):
                           "val_mpjpe_mm": val_result["mpjpe_mm"] if val_result else None,
                           "train_balance_accuracy": train_result["balance_accuracy"],
                           "train_energy_mae": train_result["energy_mae"],
+                          "train_trunk_height_m_mae": train_result["trunk_height_m_mae"],
+                          "train_trunk_velocity_mps_mae": train_result["trunk_velocity_mps_mae"],
                           "val_balance_accuracy": val_result["balance_accuracy"] if val_result else None,
                           "val_energy_mae": val_result["energy_mae"] if val_result else None,
                           "best": best, "selection": selection}))

@@ -16,6 +16,7 @@ NOISE_DEFAULTS = {
 }
 
 MULTITASK_DEFAULTS = {
+    "trunk_weight": 0.01,
     "orientation_weight": 0.01,
     "pose_weight": 1.0,
     "balance_weight": 0.01,
@@ -25,6 +26,7 @@ MULTITASK_DEFAULTS = {
 }
 
 TRAIN_DEFAULTS = {
+    "imu_orientation": "none",
     **NOISE_DEFAULTS,
     **MULTITASK_DEFAULTS,
     "val_dir": [],
@@ -210,7 +212,7 @@ def load_config(path: str | Path, mode: str, *, overrides: dict | None = None) -
     for key in ("learning_rate", "weight_decay", "dropout", "velocity_weight", "grad_clip",
                 "rotation_max_degrees", "mocap_noise_std_mm", "imu_lin_noise_std_mps2",
                 "imu_rot_noise_std_degrees", "pose_weight", "balance_weight", "energy_weight",
-                "energy_noise_std", "orientation_weight", "orientation_arrow_length_m"):
+                "energy_noise_std", "orientation_weight", "orientation_arrow_length_m", "trunk_weight"):
         if key not in settings:
             continue
         value = settings[key]
@@ -230,6 +232,8 @@ def load_config(path: str | Path, mode: str, *, overrides: dict | None = None) -
         raise ValueError("device must be auto, cpu, cuda, cuda:N or mps")
     if "up_axis" in settings and settings["up_axis"] not in ("y", "z"):
         raise ValueError("up_axis must be y or z")
+    if "imu_orientation" in settings and settings["imu_orientation"] not in ("no_yaw", "none"):
+        raise ValueError("imu_orientation must be no_yaw (32 columns) or none (24 columns)")
     if settings.get("visualization_output") is not None:
         if settings["visualization_output"].suffix.lower() not in (".png", ".gif", ".mp4"):
             raise ValueError("visualization_output must end in .png, .gif or .mp4")

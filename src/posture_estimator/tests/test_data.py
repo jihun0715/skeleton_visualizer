@@ -8,6 +8,7 @@ import torch
 
 from posture_estimator.data import SEGMENT_NAMES, WindowDataset, discover_windows
 from posture_estimator.transforms import TARGET_TRANSFORM, normalize_pose_yaw
+from posture_estimator.imu import input_columns
 from window_fixtures import window_payload, save_window, edit_metadata
 
 
@@ -34,15 +35,15 @@ def test_inputs_preserved_and_targets_yaw_normalized_without_rewriting_npz(tmp_p
     assert item["x"].dtype == torch.float32
     assert item["y"].dtype == torch.float32
     assert item["time_ns"].dtype == torch.int64
-    np.testing.assert_array_equal(item["x"].numpy(), payload["x"])
-    np.testing.assert_array_equal(item["x"][:, :12].numpy(), payload["acc"].reshape(4, 12) / 30)
-    np.testing.assert_array_equal(item["x"][:, 24:].numpy(), payload["ori"].reshape(4, 36))
+    np.testing.assert_array_equal(item["x"].numpy(), payload["x"][:, input_columns('none')])
+    np.testing.assert_array_equal(item["x"].numpy().reshape(4, 4, 6)[..., :3], payload["acc_sensor"] / 30)
+    np.testing.assert_array_equal(item["x"].numpy().reshape(4, 4, 6)[..., 3:6], payload["gyro"])
     np.testing.assert_array_equal(item["y"].numpy(), normalize_pose_yaw(payload["pose"], SEGMENT_NAMES))
     assert not np.allclose(item["y"].numpy(), payload["pose"])
     with np.load(dataset.paths[0], allow_pickle=False) as original:
         np.testing.assert_array_equal(original["pose"], payload["pose"])
     assert item["index"] == 0
-    assert dataset.schema["input_dim"] == 60
+    assert dataset.schema["input_dim"] == 24
     assert dataset.schema["window_frames"] == 4
     assert dataset.schema["root_index"] == 0
     assert dataset.schema["target_transform"] == TARGET_TRANSFORM
@@ -83,7 +84,7 @@ def test_only_first_window_is_read_on_initialization(tmp_path):
         dataset[1]
 
 
-@pytest.mark.parametrize("field", ["feature_acc_divisor", "imu_time_offset_seconds", "gravity_vector"])
+@pytest.mark.parametrize("field", ["feature_acc_divisor", "imu_time_offset_seconds"])
 def test_changed_preprocessing_rejected_lazily(tmp_path, field):
     first = save_window(tmp_path / "first.npz")
     changed = window_payload()
@@ -112,7 +113,7 @@ def test_stride_and_bag_identity_are_not_feature_schema(tmp_path):
     metadata["group"] = "Body1_static"
     payload["metadata_json"] = np.asarray(json.dumps(metadata))
     dataset = WindowDataset([first, save_window(tmp_path / "second.npz", payload)])
-    assert dataset[1]["x"].shape == (4, 60)
+    assert dataset[1]["x"].shape == (4, 24)
 
 
 def test_segment_order_must_match_across_windows(tmp_path):
@@ -133,7 +134,7 @@ def test_corrupt_required_values_report_path(tmp_path, kind):
     elif kind == "inf_y":
         payload["y"][0, 3] = np.inf
     elif kind == "bad_x_shape":
-        payload["x"] = payload["x"][:, :47]
+        payload["x"] = payload["x"][:, :35]
     elif kind == "bad_y_shape":
         payload["y"] = payload["pose"]
     elif kind == "root_nonzero":

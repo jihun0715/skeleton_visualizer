@@ -18,6 +18,13 @@ PREDICTION_COLOR = "#f97316"
 BALANCE_COLORS = {"left": "#7c3aed", "right": "#be185d", "balanced": "#047857"}
 
 
+def predicted_ground_z(prediction, segment_names, trunk_motion):
+    """Pelvis-relative floor: drawn trunk Z minus its predicted world height."""
+    if "Trunk" not in segment_names:
+        raise ValueError("Drawing the predicted floor requires the Trunk segment")
+    return prediction[:, list(segment_names).index("Trunk"), 2] - trunk_motion[:, 0]
+
+
 def orientation_arrows(positions, rotations, valid, length):
     """Thin line-arrow geometry for all three local axes; lengths X > Y > Z."""
     positions, rotations = positions[valid], rotations[valid]
@@ -117,6 +124,9 @@ def visualize_sequence(
     orientation_valid: np.ndarray | None = None,
     show_orientation: bool = True,
     orientation_arrow_length_m: float = 0.06,
+    prediction_trunk_motion: np.ndarray | None = None,
+    target_trunk_motion: np.ndarray | None = None,
+    trunk_motion_valid: np.ndarray | None = None,
 ) -> tuple[Any, Any | None]:
     """Overlay blue GT and orange predictions in 3D/front/side/top views.
 
@@ -153,6 +163,19 @@ def visualize_sequence(
                     or not np.allclose(np.linalg.det(rotations), 1, atol=1e-4)):
                 raise ValueError("Visualization orientations must be proper rotation matrices")
     draw_orientation = rotations_present and show_orientation
+    ground_z = None
+    if prediction_trunk_motion is not None:
+        prediction_trunk_motion = np.asarray(prediction_trunk_motion, dtype=float)
+        if prediction_trunk_motion.shape != (len(target), 4) or not np.isfinite(prediction_trunk_motion).all():
+            raise ValueError("Trunk predictions must be finite [T,4]: height(m), body vx/vy/vz(m/s)")
+        ground_z = predicted_ground_z(prediction, segment_names, prediction_trunk_motion)
+    if (target_trunk_motion is None) != (trunk_motion_valid is None):
+        raise ValueError("Supply trunk target and validity together")
+    if target_trunk_motion is not None:
+        target_trunk_motion, trunk_motion_valid = np.asarray(target_trunk_motion), np.asarray(trunk_motion_valid)
+        if (target_trunk_motion.shape != (len(target), 4) or trunk_motion_valid.shape != (len(target), 4)
+                or trunk_motion_valid.dtype != np.bool_ or not np.isfinite(target_trunk_motion[trunk_motion_valid]).all()):
+            raise ValueError("Trunk targets/masks must have shape [T,4]")
     if (balance_probabilities is None) != (energy is None):
         raise ValueError("Supply both balance_probabilities and energy for the head overlay.")
     if balance_probabilities is not None:
@@ -175,7 +198,7 @@ def visualize_sequence(
     from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter, writers
     from matplotlib.collections import LineCollection
     from matplotlib.ticker import MaxNLocator
-    from mpl_toolkits.mplot3d.art3d import Line3DCollection
+    from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 
     if output is not None and output.suffix.lower() == ".mp4" and not writers.is_available("ffmpeg"):
         raise RuntimeError("MP4 export requires ffmpeg on PATH; use .gif or .png otherwise.")
@@ -183,7 +206,8 @@ def visualize_sequence(
     figure = _make_figure(show)
     axes = figure.add_subplot(221, projection="3d")
     figure.subplots_adjust(left=0.07, right=0.96, bottom=0.18 if show else 0.10,
-                           top=0.79 if energy is not None else 0.85, hspace=0.42, wspace=0.22)
+                           top=(0.73 if energy is not None else 0.79) if ground_z is not None
+                           else (0.79 if energy is not None else 0.85), hspace=0.42, wspace=0.22)
     heading = figure.suptitle(title, fontsize=14)
     badges = []
     if energy is not None:
@@ -194,9 +218,14 @@ def visualize_sequence(
             ))
         figure.text(0.5, 0.835, "Window predictions; overlapping windows averaged",
                     ha="center", fontsize=9, color="#64748b")
+    trunk_caption = (figure.text(0.5, 0.79 if energy is not None else 0.86, "",
+                                ha="center", va="center", fontsize=12, color="#9a3412")
+                     if ground_z is not None else None)
     axes.set_title("3D")
     points = np.concatenate((target.reshape(-1, 3), prediction.reshape(-1, 3)))
     lower, upper = points.min(axis=0), points.max(axis=0)
+    if ground_z is not None:
+        lower[2], upper[2] = min(lower[2], ground_z.min()), max(upper[2], ground_z.max())
     center = (lower + upper) / 2
     half_width = max(float((upper - lower).max()) * 0.55, 0.05)
     if draw_orientation:
@@ -220,13 +249,22 @@ def visualize_sequence(
     # subsets without any edges and preserves the shared sequence-wide limits.
     axes.add_collection(gt_lines, autolim=False)
     axes.add_collection(predicted_lines, autolim=False)
+    floor = None
+    floor_lines = []
+    if ground_z is not None:
+        floor = Poly3DCollection([], facecolors="#94a3b8", edgecolors="#64748b", linewidths=0.6,
+                                 alpha=0.18, label="Predicted floor")
+        axes.add_collection(floor, autolim=False)
     orientation_lines = []
     if draw_orientation:
         for color in (GT_COLOR, PREDICTION_COLOR):
             arrows = Line3DCollection([], colors=color, linewidths=0.65, alpha=0.95)
             axes.add_collection(arrows, autolim=False)
             orientation_lines.append(arrows)
-    axes.legend(loc="upper left")
+    if floor is None:
+        axes.legend(loc="upper left")
+    else:
+        axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=3, fontsize=8, frameon=False)
     # X is forward; the remaining horizontal axis is lateral. Projection only:
     # neither the 3D camera option nor these views transforms pose coordinates.
     vertical = 2 if up_axis == "z" else 1
@@ -250,6 +288,10 @@ def visualize_sequence(
         view.add_collection(gt_edges, autolim=False)
         view.add_collection(pred_edges, autolim=False)
         projections.append((dimensions, gt_dots, pred_dots, gt_edges, pred_edges))
+        if ground_z is not None and 2 in dimensions:
+            line = (view.axhline(ground_z[0], color="#64748b", linestyle="--", linewidth=1)
+                    if dimensions[1] == 2 else view.axvline(ground_z[0], color="#64748b", linestyle="--", linewidth=1))
+            floor_lines.append((dimensions[1] == 2, line))
         if draw_orientation:
             for color in (GT_COLOR, PREDICTION_COLOR):
                 arrows = LineCollection([], colors=color, linewidths=0.65, alpha=0.95)
@@ -276,6 +318,17 @@ def visualize_sequence(
         gt_lines.set_segments(target[frame][edge_indices])
         predicted_lines.set_segments(prediction[frame][edge_indices])
         artists = [gt_points, predicted_points, gt_lines, predicted_lines, heading]
+        if floor is not None:
+            z = ground_z[frame]
+            x0, x1 = center[0] - half_width * .8, center[0] + half_width * .8
+            y0, y1 = center[1] - half_width * .8, center[1] + half_width * .8
+            floor.set_verts([[(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]])
+            for horizontal, line in floor_lines:
+                (line.set_ydata if horizontal else line.set_xdata)([z, z])
+            height, vx, vy, vz = prediction_trunk_motion[frame]
+            trunk_caption.set_text(f"TRUNK height: {height:.3f} m  |  BODY velocity (m/s): "
+                                   f"vx {vx:+.3f}   vy {vy:+.3f}   vz {vz:+.3f}")
+            artists.extend([floor, trunk_caption, *[line for _, line in floor_lines]])
         if draw_orientation:
             gt_arrows = orientation_arrows(target[frame], target_orientation[frame],
                                            orientation_valid[frame], orientation_arrow_length_m)

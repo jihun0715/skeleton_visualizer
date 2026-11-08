@@ -1,11 +1,41 @@
 # posture_estimator
 
 양측 허벅지·정강이의 IMU 4개로 **Pelvis 기준, yaw가 정규화된 mocap segment 원점 XYZ와 방향**을 예측합니다.
-입력은 가속도 3 + 각속도 3 + 회전행렬 9, 센서 4개를 합쳐 프레임당 60차원입니다.
-`dataset_forming`이 만든 NPZ를 읽어 학습 시 전처리하며 원본 파일은 수정하지 않습니다.
+NPZ에는 센서마다 로컬 가속도 3 + 로컬 각속도 3 + roll/pitch/yaw 3을 저장합니다.
+총 36열에서 설정에 따라 yaw 4열 또는 orientation 12열만 제외해 32/24차원으로 입력합니다.
+Euler 변환과 trunk GT 계산은 `dataset_forming`에서 끝내며, 로더는 정해진 열만 선택합니다.
 ROS, SMPL, 외부 모델 가중치가 필요하지 않습니다.
-공유 backbone에 `pose_head`, `balance_head`, `energy_head`를 연결합니다. Pose는 프레임별,
-balance와 energy는 윈도우별로 예측합니다. 보조 라벨은 데이터 경로에서 읽습니다.
+공유 backbone에 `pose_head`, `balance_head`, `energy_head`, `trunk_head`를 연결합니다.
+Pose와 trunk 높이·몸통 좌표계 3D 속도는 프레임별, balance와 energy는 윈도우별로 예측합니다. 보조 라벨은 데이터 경로에서 읽습니다.
+
+## IMU 입력 모드와 새 데이터 형식
+
+`train.json`의 `imu_orientation`을 선택합니다. 두 모드 모두 가속도와 각속도를 사용합니다.
+
+| 설정 | 입력 | 차원 |
+|---|---|---|
+| `"none"` (기본) | 센서별 `[ax, ay, az, gx, gy, gz]` | 24 |
+| `"no_yaw"` | 센서별 `[ax, ay, az, gx, gy, gz, roll, pitch]` | 32 |
+
+NPZ `x`는 항상 센서별 `[ax, ay, az, gx, gy, gz, roll, pitch, yaw]` 9열씩, 총 36열입니다.
+가속도만 `feature_acc_divisor`로 나누며, 각속도는 rad/s, Euler는 rad입니다.
+`no_yaw`에서는 0부터 센 `[8,17,26,35]` 열만 제외합니다. Quaternion의 z 성분을 지우는 것이 아닙니다.
+테스트와 resume는 체크포인트의 모드를 복원합니다. `test.json`에 별도 입력 모드를 지정하지 않습니다.
+입력 IMU orientation을 꺼도 **출력 mocap orientation head와 GT는 유지**합니다.
+
+가속도는 ROS 메시지에 기록된 **센서 로컬 값**을 사용합니다. IMU orientation으로 가속도를
+회전시키거나, mocap orientation으로 입력을 보정하지 않습니다. `none`에서는 IMU quaternion의
+유효 여부에 따라 학습 윈도우를 버리지 않습니다. `no_yaw`는 사용되는 roll/pitch가 유효해야 합니다.
+
+Euler 규칙은 `R_sensor_to_reference = Rz(yaw) @ Ry(pitch) @ Rx(roll)`입니다.
+이때 reference Z가 수직축이면 roll/pitch는 공통 heading 회전에 불변입니다.
+실제 ROS 발행 코드의 축·회전 방향·센서 motion offset이 이 조건에 맞는지는 별도 확인 대상입니다.
+이는 자북 heading 입력을 제외하는 방법이며, 센서 펌웨어의 자기장 오차까지 제거한다는 보장은 아닙니다.
+Pitch ±90°의 Euler 특이점에서는 roll=0으로 정하고 결합된 회전은 yaw에 담습니다.
+
+**NPZ schema 3 / checkpoint format 4부터 적용합니다.** 이전 48/60열 NPZ를 로더에서 매번
+변환하지 않습니다. 원본 bag에서 `dataset_forming --overwrite`로 재생성하고, `resume: null`과
+새 output으로 학습하세요. 원본 bag과 이전 가중치는 자동으로 삭제하지 않습니다.
 
 ## Docker에서 시작
 
@@ -81,6 +111,8 @@ cd /path/to/soccer_ws
   "imu_rot_noise_std_degrees": 0.1,
   "pose_weight": 1.0,
   "orientation_weight": 0.01,
+  "imu_orientation": "none",
+  "trunk_weight": 0.01,
   "balance_weight": 0.01,
   "energy_weight": 0.1,
   "energy_noise": true,
@@ -140,12 +172,12 @@ balance accuracy·energy MAE를 보여줍니다.
 
 | NPZ 경로 예시 | 학습 대상 |
 |---|---|
-| `jogging_standby/left/rosbag2_.../*.npz` | pose + balance=`left` (0) |
-| `walk_standby/right/rosbag2_.../*.npz` | pose + balance=`right` (1) |
-| `walk_standby/balanced/rosbag2_.../*.npz` | pose + balance=`balanced` (2) |
-| `accel-decel/10/rosbag2_.../*.npz` | pose + energy=10 |
-| `jump/100/rosbag2_.../*.npz` | pose + energy=100 |
-| `261026_test/rosbag2_.../*.npz` | pose만; 추론에서는 세 head 모두 출력 |
+| `jogging_standby/left/rosbag2_.../*.npz` | pose + trunk + balance=`left` (0) |
+| `walk_standby/right/rosbag2_.../*.npz` | pose + trunk + balance=`right` (1) |
+| `walk_standby/balanced/rosbag2_.../*.npz` | pose + trunk + balance=`balanced` (2) |
+| `accel-decel/10/rosbag2_.../*.npz` | pose + trunk + energy=10 |
+| `jump/100/rosbag2_.../*.npz` | pose + trunk + energy=100 |
+| `261026_test/rosbag2_.../*.npz` | pose + trunk; 추론에서는 네 head 모두 출력 |
 
 `train_dir`에 여러 동작의 상위 경로를 함께 지정해도 됩니다. 한 batch 안에서 두 종류의
 데이터가 섞여도 샘플별 mask로 loss를 계산합니다. 같은 bag의 모든 윈도우는 같은 라벨입니다.
@@ -155,7 +187,7 @@ balance accuracy·energy MAE를 보여줍니다.
 현재 NPZ 경로만 사용하며 metadata에 남아 있는 예전 원본 경로는 라벨로 쓰지 않습니다.
 `rosbag2_...`/`rosbag_...` 폴더 바로 위를 읽고, 일반 bag 이름은 `<label>/<bag>/*.npz`,
 bag 폴더가 없는 경우 `<label>/*.npz`도 지원합니다. 파일명이나 먼 상위 폴더의 숫자를
-임의로 라벨로 사용하지 않습니다. 인식되지 않는 라벨은 pose 학습만 진행하며,
+임의로 라벨로 사용하지 않습니다. 인식되지 않는 경로 라벨은 pose와 trunk 학습만 진행하며,
 시작 로그·`config.json`에서 task별 개수, 클래스별 개수, energy 값 목록을 확인할 수 있습니다.
 
 Energy GT에는 **학습 시에만** 윈도우마다 `N(0, 10²)` 노이즈를 넣습니다.
@@ -176,6 +208,8 @@ Seed와 윈도우 index로 결정하므로 batch 크기·shuffle·worker 수가 
 | `grad_clip` | 1.0; 0이면 비활성화 |
 | `velocity_weight` | 0; 필요하면 작은 값으로 추가 실험 |
 | `orientation_weight` | 0.01; pose loss 안의 회전행렬 MSE 가중치 |
+| `trunk_weight` | 0.01; 높이 MSE + 몸통 속도 MSE 가중치 |
+| `imu_orientation` | `none`; `no_yaw`로 변경 가능 |
 | `pose_weight` | 1.0; 0보다 커야 함 |
 | `balance_weight` | 0.01; 분류 CE 가중치, 0이면 해당 loss 비활성화 |
 | `energy_weight` | 0.1; 100으로 정규화한 energy MSE 가중치 |
@@ -212,10 +246,9 @@ runs/baseline/
 학습을 재개하려면 `config/train.json`의 다음 항목을 바꾼 뒤 같은 명령을 실행하세요.
 `epochs`는 추가 횟수가 아니라 최종 누적 epoch 수입니다.
 
-현재 checkpoint는 **60차원 입력과 위치·방향 출력, 세 head를 포함하는 format_version 3**입니다.
-이전 checkpoint(version 1/2)는 입력층과 pose head의 크기가 달라 resume/test에 사용할 수 없습니다.
-`resume: null`과 새 빈 `output` 경로로 다시 학습하세요. 기존 파일은 변경하지 않습니다.
-기존 schema 1 NPZ는 저장된 gyro를 읽어 60차원으로 구성하므로, 필요한 측정값이 유효하면 그대로 사용합니다.
+현재 checkpoint는 **24/32차원 입력과 네 head를 포함하는 format_version 4**입니다.
+이전 checkpoint(version 1/2/3)는 입력층과 trunk head가 달라 resume/test에 사용할 수 없습니다.
+`resume: null`과 새 빈 `output` 경로로 다시 학습하세요. NPZ도 schema 3으로 재생성해야 합니다.
 
 ```json
 {
@@ -248,10 +281,10 @@ runs/baseline/
 따라서 20이면 실제 회전각이 20도를 넘지 않습니다. Euler 각 각각에 ±20도를 넣는 방식이나
 SO(3) 부피에 대해 균일하게 뽑는 방식과는 다릅니다.
 
-입력 회전행렬에는 `R_new = R @ Q`를 적용합니다. 현재 x의 앞 12개 가속도 값은 이미
-IMU reference 좌표계 값이므로 바꾸지 않습니다. 부착축 변경에 맞춰 센서 좌표 가속도를
-`Q.T @ a_sensor`로 표현하면 `R_new @ a_new = R @ a_sensor`가 되기 때문입니다.
-Sensor-local 각속도 12개 채널에는 `gyro_new = Q.T @ gyro`를 적용합니다.
+로컬 가속도와 각속도 모두 `Q.T @ vector`로 회전합니다.
+`no_yaw`에서는 `R @ Q`의 roll/pitch를 다시 구합니다. 이 기울기는 원래 yaw와 무관하므로
+제외한 yaw를 다시 읽지 않고 선택된 roll/pitch만으로 계산합니다. `none`에서는 벡터만 회전합니다.
+이 변환은 켜진 augmentation에만 적용하며, 입력 모드 선택 자체는 고정 열 선택입니다.
 이는 같은 측정 위치에서의 부착 회전 변화에 해당하며 부착 위치 이동을 모사하지 않습니다.
 학습에서는 epoch마다 새 회전을 뽑고, 테스트에서는 `seed`(기본 42)와 정렬된 윈도우 번호로
 재현합니다. 같은 파일 목록과 seed라면 batch 크기나 worker 수를 바꿔도 같은 Q를 사용합니다.
@@ -303,20 +336,17 @@ gyro/quaternion 계약을 만족하면 재생성할 필요가 없습니다. GT, 
   Pelvis는 0으로 유지하고, 노이즈를 넣은 위치로 yaw를 다시 계산하지 않습니다.
   윈도우 내 offset이 일정하므로 GT의 프레임 간 변화량은 유지됩니다.
   이 옵션은 XYZ에만 적용하며 mocap orientation GT는 바꾸지 않습니다.
-- **IMU 가속도:** 평균 0 Gaussian offset을 IMU reference 좌표계의 각 축에 더합니다.
-  `imu_lin_noise_std_mps2: 0.01`의 단위는 m/s²이며, NPZ에 기록된 `feature_acc_divisor`로
-  나눈 뒤 x의 앞 12개 채널에 적용합니다.
-- **IMU 회전:** `w ~ N(0, sigma² I)`인 회전벡터를 뽑아 `Q = exp([w]×)`로 변환합니다.
-  `imu_rot_noise_std_degrees`는 회전벡터 각 성분의 표준편차이고 **회전각의 상한은 아닙니다**.
-  Gaussian 꼬리를 자르지 않으며 회전행렬의 직교성과 determinant +1을 보존합니다.
-  orientation 추정 오차를 `R_new = Q @ R`로 모사하고, 가속도에도 같은 Q를 적용합니다.
-  저장된 가속도가 `a = R @ a_sensor + g`라면 `a_new = Q @ (a - g) + g`로 계산하여
-  기존 중력 보정과 일관성을 유지합니다. 이후 독립적인 가속도 Gaussian offset을 더합니다.
-  이때 sensor-local gyro는 유지합니다. 별도의 gyro Gaussian 노이즈는 추가하지 않습니다.
+- **IMU 가속도:** 평균 0 Gaussian offset을 센서 로컬 XYZ에 더합니다.
+  `imu_lin_noise_std_mps2`를 NPZ의 `feature_acc_divisor`로 나눈 값을 센서별 가속도 열에 적용합니다.
+- **IMU 회전:** `w ~ N(0, sigma² I)`, `Q = exp([w]×)`를 사용합니다.
+  `imu_rot_noise_std_degrees`는 회전벡터 각 성분의 표준편차이며 회전각의 상한은 아닙니다.
+  `no_yaw`에서 `R @ Q`의 roll/pitch에만 적용합니다. 로컬 가속도·각속도는 회전 오차 때문에
+  변경하지 않습니다. `none`에서는 orientation 노이즈가 적용되지 않습니다.
+  별도의 gyro Gaussian 노이즈는 추가하지 않습니다.
 
-기존 `rotation_randomize`는 **센서 부착축 변경**(`R @ Q`, reference 가속도 유지, gyro는 `Q.T @ gyro`),
-새 `imu_noise`의 회전은 **orientation 추정 오차**(`Q @ R`, 가속도도 함께 변경)를 모사합니다.
-둘을 켜면 기존 부착 증강 다음에 작은 Gaussian 노이즈가 적용됩니다.
+`rotation_randomize`는 부착축 변경으로 로컬 가속도·각속도·기울기를 함께 바꿉니다.
+`imu_noise`는 가속도 측정 offset과 orientation 추정 오차를 각각 추가합니다.
+둘을 켜면 부착 증강 다음에 Gaussian 노이즈를 적용합니다. Trunk GT는 이 노이즈로 바꾸지 않습니다.
 
 `mocap_noise: true`이면 loss는 노이즈 GT를 사용합니다. 학습·테스트의 대표 MPJPE와
 시각화 GT는 노이즈를 넣기 전 정규화 GT를 사용하며, 노이즈 GT 기준 오차는
@@ -477,19 +507,20 @@ mocap segment 원점**입니다. 스켈레톤 연결선 역시 이 원점 사이
 ## 모델과 loss
 
 ```text
-x [B,T,60]
-  → Linear(60,512) + ReLU + Dropout
+x [B,T,D], D=24(none) 또는 32(no_yaw)
+  → Linear(D,512) + ReLU + Dropout
   → 2-layer BiLSTM (hidden=512 each direction)
   → shared features [B,T,1024]
       ├─ pose Linear head → XYZ + 6D rotation
       │     ├─ pelvis-relative, yaw-normalized XYZ [B,T,J,3]
       │     └─ 6D → SO(3) rotation matrices [B,T,J,3,3]
+      ├─ trunk Linear head → [height_m, vx_mps, vy_mps, vz_mps] [B,T,4]
       └─ mean over time → [B,1024]
           ├─ balance Linear head → logits [B,3] → softmax / argmax
           └─ energy Linear head → 100 × sigmoid → score [B]
 ```
 
-`model.py`의 `backbone`, `pose_head`, `balance_head`, `energy_head`를 분리했습니다.
+`model.py`의 `backbone`, `pose_head`, `balance_head`, `energy_head`, `trunk_head`를 분리했습니다.
 모든 head가 한 번의 forward에서 동시에 출력되며, 경로 라벨은 **loss mask로만** 쓰입니다.
 라벨이나 동작명을 네트워크 입력으로 주거나 action별로 energy를 추가 scaling하지 않습니다.
 Pelvis를 제외한 J−1개의 XYZ를 예측하고 Pelvis 위치에는 정확한 0을 삽입합니다.
@@ -507,7 +538,8 @@ L_orientation = mean((R_pred[valid] - R_gt[valid])^2)          # dimensionless c
 L_pose = L_position + velocity_weight * L_velocity + orientation_weight * L_orientation
 L_balance = CE(balance_logits[balance_mask], balance_GT[balance_mask])
 L_energy = mean(((energy_pred[energy_mask] - energy_GT_noisy[energy_mask]) / 100)^2)
-L = pose_weight * L_pose + balance_weight * L_balance + energy_weight * L_energy
+L_trunk = MSE(height_m) + MSE(body_vx_vy_vz_mps)
+L = pose_weight * L_pose + balance_weight * L_balance + energy_weight * L_energy + trunk_weight * L_trunk
 dt = 1 / sample_rate_hz
 ```
 
@@ -521,7 +553,7 @@ Epoch 로그의 위치/velocity loss는 전체 윈도우 평균, `loss_orientati
 가중한 평균, balance/energy loss는 해당 라벨의 윈도우 평균입니다. `loss_pose`, `loss_total`은
 이 평균들의 가중합입니다. 해당 방향/보조 GT가 없으면 개별 loss는 `null`입니다.
 
-추론 코드에서 반환값은 다음처럼 사용합니다. `inputs`는 전처리된 `[B,T,60]` IMU tensor입니다.
+추론 코드에서 반환값은 다음처럼 사용합니다. `inputs`는 선택된 `[B,T,24]` 또는 `[B,T,32]` IMU tensor입니다.
 
 ```python
 model.eval()
@@ -532,6 +564,7 @@ with torch.inference_mode():
     balance_prob = outputs["balance_logits"].softmax(dim=-1)  # [B,3]
     balance_class = balance_prob.argmax(dim=-1)   # 0=left, 1=right, 2=balanced
     energy = outputs["energy"]                   # [B], 0~100
+    trunk = outputs["trunk_motion"]              # [B,T,4], height(m), body vx/vy/vz(m/s)
 ```
 
 `velocity_weight=0`이 기본입니다. 양수로 설정하면 yaw 정규화 좌표에서의 GT 변화율까지 맞춥니다.
@@ -539,39 +572,51 @@ World 좌표계에서의 관절 속도나 사람이 방향을 전환하는 yaw �
 Mocap segment orientation loss는 사용하지만 해부학적 bone-length 제약이나 FK loss는 넣지 않았습니다.
 BiLSTM은 윈도우 전체를 사용하므로 각 프레임에 미래 문맥이 들어갑니다. 무지연 causal 추론 모델은 아닙니다.
 
+## Trunk 높이·속도
+
+높이 GT는 mocap `Trunk` 원점의 world z이며 바닥은 world z=0입니다.
+속도 GT는 world Trunk 위치를 시간 미분한 다음 `R_trunk_to_world.T`로 몸통 좌표계에 옮깁니다.
+회전된 위치를 미분하지 않습니다. 실제 x/y/z 축 방향은 mocap Trunk orientation의 로컬 축 정의를 따릅니다.
+몸통 원점을 예측하며, 분절 질량을 합산한 전신 CoM GT를 대신 사용하지 않습니다.
+
+미분은 bag 전체에서 윈도우 분할 전에 수행합니다. 유효 위치의 연속 구간 안에서 중앙 차분,
+양끝에서 단측 차분을 사용하고 결측 구간을 가로질러 계산하지 않습니다.
+높이와 속도는 별도 mask를 사용합니다. Trunk orientation이 무효여도 위치가 유효하면 높이 GT는 유지합니다.
+`trunk_weight > 0`일 때 Trunk segment가 필요하며, epoch 전체에 높이 또는 속도 GT가 없으면 오류로 알립니다.
+
+`metrics.json`에는 `trunk_height_m_mae`, `trunk_height_m_rmse`,
+`trunk_vx_mps_mae`/`trunk_vy_mps_mae`/`trunk_vz_mps_mae` 및 각 RMSE,
+`trunk_velocity_mps_mae`(3개 속도 성분의 평균 절대오차), 유효 프레임 수를 저장합니다.
+`predictions/*.npz`와 `preview*.npz`에 `pred_trunk_motion`, `target_trunk_motion`,
+`trunk_motion_valid`([T,4])를 함께 저장합니다.
+
+영상 상단에 예측 높이와 몸통 속도 vx/vy/vz를 표시합니다.
+포즈가 골반 상대 좌표이므로 바닥 z는 **화면의 예측 Trunk z − 예측 높이**입니다.
+3D에는 반투명 평면, z축이 포함된 투영도에는 바닥 선을 그립니다. Pose와 orientation 화살표는 유지합니다.
+각 bag의 `visualizations/NN_<bag>/trunk_motion.png`에는 높이·vx·vy·vz의 GT/예측 곡선을 저장합니다.
+
 ## NPZ 계약
 
-`allow_pickle=False`로 로드합니다. 가속도를 다시 30으로 나누지 않습니다.
-새 schema 2는 저장된 60차원 x를 사용하고, schema 1의 48차원 x는 저장된 gyro를 중간에 삽입해 60차원으로 만듭니다.
-두 형식을 섞어 사용할 수 있으며 원본 파일은 변경하지 않습니다.
-`rotation_randomize`는 x의 회전행렬과 sensor-local gyro에 일관된 부착 증강을 적용하며,
-위치·방향 target에는 위의 동일한 yaw 정규화를 적용합니다.
-`imu_noise`, `mocap_noise`가 켜져 있으면 이후 각각 입력·loss용 target에 Gaussian 노이즈를 적용합니다.
+`allow_pickle=False`, schema 3만 읽습니다. 원래 quaternion·가속도·각속도는 별도 배열로 보존합니다.
+입력용 `x`는 항상 36열이며 센서 순서는 LThigh, RThigh, LShank, RShank입니다.
 
 ```text
-x = [4 IMU 가속도 12값 / acc_divisor,
-     4 IMU sensor-local 각속도 12값 (rad/s),
-     4 IMU 회전행렬 36값]                         → [T,60]
-acc_divisor 기본값 = 30 (NPZ의 feature_acc_divisor 사용)
-IMU 순서 = LThigh, RThigh, LShank, RShank
-y (NPZ 원본) = Pelvis 위치를 뺀 segment XYZ         → [T,3J]
-target (학습/평가) = y를 프레임별 yaw 정규화         → [T,J,3]
-orientation target = A_yaw @ R(mocap_quat xyzw)   → [T,J,3,3]
+x [T,36] = 각 센서의 [ax,ay,az]/acc_divisor + [gx,gy,gz] + [roll,pitch,yaw]
+no_yaw: x[:, 0:8, 9:17, 18:26, 27:35에 해당하는 열] → [T,32]
+none: 각 센서 블록의 앞 6열만 선택                      → [T,24]
+y: pelvis-relative segment XYZ                        → [T,3J]
+orientation target: A_yaw @ R(mocap_quat xyzw)          → [T,J,3,3]
+trunk_motion: world height + body velocity              → [T,4]
 ```
 
-기본 T=50, J=15지만 실제 shape, sampling rate, segment 순서와 전처리 설정은 파일에서 읽습니다.
-한 학습/테스트 실행 안의 window 길이, 센서·segment 순서, rate, 정규화/좌표계 설정은 같아야 합니다.
-첫 파일과 이후 읽는 각 파일에서 shape, finite 값, Pelvis=0, uniform time, metadata 등을 검사합니다.
-학습 스키마를 checkpoint에 저장하고 테스트 데이터와 비교해 잘못된 순서/설정을 거부합니다.
-
-필수 필드는 `x`, `y`, `time_ns`, `imu_names`, `segment_names`, `sample_rate_hz`, `metadata_json`,
-`gyro`, `gyro_valid`, `mocap_quat`, `mocap_orientation_valid`이며 schema_version 1/2를 지원합니다.
-`gyro_valid`와, 존재하는 경우 `imu_valid`/`mocap_valid`는 모두 true여야 합니다.
-무효 gyro가 포함된 기존 window는 현재 `dataset_forming`으로 다시 생성해야 합니다.
-Mocap quaternion은 유효 mask가 true인 항목만 정규화해 사용하며, 무효 항목은 방향 loss/평가에서 제외합니다.
-
-데이터에 기록된 IMU reference↔mocap calibration, 중력 및 시간 지연 보정 상태를 그대로
-따릅니다. 이 패키지가 미보정 데이터를 자동으로 보정하지 않습니다.
+위치·방향 target에는 동일한 mocap yaw 정규화를 적용합니다. Trunk GT에는 이 변환을 적용하지 않습니다.
+입력 열 선택에는 삼각함수나 좌표변환을 사용하지 않습니다. 선택 후 켜진 augmentation만 적용합니다.
+필수 배열은 `x`, `y`, `time_ns`, `imu_names`, `segment_names`, `sample_rate_hz`, `metadata_json`,
+`gyro`, `gyro_valid`, `imu_valid`, `imu_orientation_valid`, `mocap_valid`, `mocap_quat`,
+`mocap_orientation_valid`, `trunk_motion`, `trunk_motion_valid`입니다.
+선택한 입력의 finite 값·유효 mask, segment 순서, 단위, 시간 간격, 저장 규칙을 검사합니다.
+IMU orientation 전체 제외 시 그 값과 유효 mask는 입력의 합격/탈락에 사용하지 않습니다.
+Mocap orientation과 trunk의 무효 GT는 각각 loss와 지표에서 제외합니다.
 
 ## 설치와 검증
 
