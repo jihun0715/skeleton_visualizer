@@ -590,9 +590,11 @@ BiLSTM은 윈도우 전체를 사용하므로 각 프레임에 미래 문맥이 
 `predictions/*.npz`와 `preview*.npz`에 `pred_trunk_motion`, `target_trunk_motion`,
 `trunk_motion_valid`([T,4])를 함께 저장합니다.
 
-영상 상단에 예측 높이와 몸통 속도 vx/vy/vz를 표시합니다.
-포즈가 골반 상대 좌표이므로 바닥 z는 **화면의 예측 Trunk z − 예측 높이**입니다.
-3D에는 반투명 평면, z축이 포함된 투영도에는 바닥 선을 그립니다. Pose와 orientation 화살표는 유지합니다.
+영상·인터랙티브 뷰어 상단에 높이와 몸통 속도 vx/vy/vz를 **GT(파란색)·예측(주황색)** 두 줄로 표시합니다.
+포즈가 골반 상대 좌표이므로 각 바닥 z는 **화면의 GT Trunk z − GT 높이**, **화면의 예측 Trunk z − 예측 높이**입니다.
+3D에는 두 색의 반투명 평면, z축이 포함된 투영도에는 GT 실선·예측 점선을 그립니다.
+유효하지 않은 GT 성분은 `N/A`로 표시하고, 높이 GT가 없는 프레임에서는 GT 바닥을 숨깁니다.
+Pose와 orientation 화살표는 유지합니다.
 각 bag의 `visualizations/NN_<bag>/trunk_motion.png`에는 높이·vx·vy·vz의 GT/예측 곡선을 저장합니다.
 
 ## NPZ 계약
