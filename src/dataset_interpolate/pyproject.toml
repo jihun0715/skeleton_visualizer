@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dataset_interpolate"
+version = "0.1.0"
+description = "Offline nine-IMU motion capture gap reconstruction for ROS 2 datasets"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26,<3", "scipy>=1.11,<2", "rosbags>=0.11,<0.12",
+    "torch>=2.6,<3", "matplotlib>=3.8,<4", "pillow>=10",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+dataset-interpolate = "dataset_interpolate.cli:main"
+
+[tool.setuptools]
+packages = ["dataset_interpolate"]
+
+[tool.setuptools.data-files]
+"share/ament_index/resource_index/packages" = ["resource/dataset_interpolate"]
+"share/dataset_interpolate" = ["package.xml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
