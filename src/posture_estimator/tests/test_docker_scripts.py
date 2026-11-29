@@ -12,7 +12,7 @@ import pytest
 
 WORKSPACE = next(
     (parent for parent in Path(__file__).resolve().parents
-     if (parent / "scripts" / "docker.sh").is_file()),
+     if (parent / "scripts" / "posture_estimator" / "docker.sh").is_file()),
     None,
 )
 pytestmark = pytest.mark.skipif(
@@ -24,12 +24,12 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def launcher(tmp_path):
     workspace = tmp_path / "workspace with spaces"
-    scripts = workspace / "scripts"
+    scripts = workspace / "scripts" / "posture_estimator"
     scripts.mkdir(parents=True)
     (workspace / "src" / "posture_estimator").mkdir(parents=True)
     (workspace / "Dockerfile").touch()
     for name in ("docker.sh", "docker_build.sh"):
-        shutil.copy2(WORKSPACE / "scripts" / name, scripts / name)
+        shutil.copy2(WORKSPACE / "scripts" / "posture_estimator" / name, scripts / name)
     dataset = tmp_path / "dataset with spaces"
     dataset.mkdir()
     fakebin = tmp_path / "bin"

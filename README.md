@@ -14,6 +14,7 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 - bag 스켈레톤 연속성 일괄 분석: [`src/skeleton_analyzer/README.md`](src/skeleton_analyzer/README.md)
 - IMU 4개 → mocap 학습 데이터셋: [`src/dataset_forming/README.md`](src/dataset_forming/README.md)
 - IMU 4개 → posture 학습·평가·GT 비교: [`src/posture_estimator/README.md`](src/posture_estimator/README.md)
+- IMU 9개로 모캡 결측을 복원하려면 [dataset_interpolate Docker 실행 안내](src/dataset_interpolate/README.md#docker로-시작하기)를 참고합니다.
 - 구현 계획: [`docs/skeleton_visualizer_plan.md`](docs/skeleton_visualizer_plan.md),
   [`docs/imu_visualizer_plan.md`](docs/imu_visualizer_plan.md)
 - 라이선스: [MIT](LICENSE)
@@ -21,7 +22,7 @@ NOKOV 모션 캡처 skeleton과 EBIMU 센서 값을 각각 RViz2와 `rqt_plot`�
 ## 핵심 동작
 
 Posture 모델의 Docker 환경은 workspace 최상위 `Dockerfile`로 만듭니다.
-`./scripts/docker_build.sh` 이후 `./scripts/docker.sh --dataset /path/to/dataset`을
+`./scripts/posture_estimator/docker_build.sh` 이후 `./scripts/posture_estimator/docker.sh --dataset /path/to/dataset`을
 실행하면 `/posture_estimator`에서 학습하고 `/dataset`의 NPZ를 읽습니다.
 학습은 [`config/train.json`](src/posture_estimator/config/train.json), 테스트는
 [`config/test.json`](src/posture_estimator/config/test.json)을 수정한 뒤 컨테이너 안에서

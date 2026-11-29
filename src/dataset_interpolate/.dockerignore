@@ -1,0 +1,13 @@
+**
+!README.md
+!package.xml
+!pyproject.toml
+!setup.cfg
+!setup.py
+!resource/
+!resource/dataset_interpolate
+!dataset_interpolate/
+!dataset_interpolate/*.py
+!tests/
+!tests/*.py
+tests/test_interpolate_docker_scripts.py

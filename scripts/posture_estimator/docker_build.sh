@@ -2,12 +2,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-WS_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+WS_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 IMAGE="posture-estimator:latest"
 
 usage() {
     cat <<'EOF'
-Usage: scripts/docker_build.sh [--image TAG]
+Usage: scripts/posture_estimator/docker_build.sh [--image TAG]
 
 Build the Linux x86_64 CUDA/PyTorch image for posture_estimator.
   --image TAG    Docker image tag (default: posture-estimator:latest)

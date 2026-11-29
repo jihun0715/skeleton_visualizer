@@ -47,8 +47,8 @@ Ampere를 대상으로 구성했습니다. 호스트에 Docker, 해당 CUDA 런�
 
 ```bash
 cd /path/to/soccer_ws
-./scripts/docker_build.sh
-./scripts/docker.sh --dataset /absolute/path/to/dataset
+./scripts/posture_estimator/docker_build.sh
+./scripts/posture_estimator/docker.sh --dataset /absolute/path/to/dataset
 ```
 
 예시 Dockerfile의 CUDA → apt → Miniconda → Python 환경 → PyTorch → 의존성 설치
@@ -67,11 +67,11 @@ cd /path/to/soccer_ws
 
 ```bash
 # GPU와 CUDA wheel 확인
-./scripts/docker.sh --dataset /absolute/path/to/dataset -- \
+./scripts/posture_estimator/docker.sh --dataset /absolute/path/to/dataset -- \
   python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'
 
 # Linux 데스크톱에서 interactive skeleton viewer 사용
-./scripts/docker.sh --dataset /absolute/path/to/dataset --gui
+./scripts/posture_estimator/docker.sh --dataset /absolute/path/to/dataset --gui
 ```
 
 `--gui`는 X11 socket, `DISPLAY`, 존재하는 Xauthority cookie를 전달합니다. 호스트 GUI

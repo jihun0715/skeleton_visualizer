@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-WS_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+WS_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 PACKAGE_DIR="$WS_DIR/src/posture_estimator"
 DATASET_DIR="$WS_DIR/dataset"
 IMAGE="posture-estimator:latest"
@@ -13,7 +13,7 @@ GUI=0
 
 usage() {
     cat <<'EOF'
-Usage: scripts/docker.sh [options] [-- COMMAND [ARG ...]]
+Usage: scripts/posture_estimator/docker.sh [options] [-- COMMAND [ARG ...]]
 
 Mount src/posture_estimator at /posture_estimator and the dataset at /dataset (read-only).
 An interactive bash shell starts if COMMAND is omitted.
@@ -27,9 +27,9 @@ An interactive bash shell starts if COMMAND is omitted.
   -h, --help      Show this help
 
 Examples:
-  scripts/docker.sh --dataset /data/soccer
-  scripts/docker.sh --dataset /data/soccer --gpu 0 -- python -c 'import torch; print(torch.cuda.is_available())'
-  scripts/docker.sh --dataset /data/soccer --gui
+  scripts/posture_estimator/docker.sh --dataset /data/soccer
+  scripts/posture_estimator/docker.sh --dataset /data/soccer --gpu 0 -- python -c 'import torch; print(torch.cuda.is_available())'
+  scripts/posture_estimator/docker.sh --dataset /data/soccer --gui
 
 GPU mode requires an NVIDIA driver and NVIDIA Container Toolkit on the Linux host.
 --gui reuses DISPLAY and an existing Xauthority cookie; it does not change xhost access.
