@@ -69,7 +69,7 @@ def test_independent_cli_stages_and_outputs(tmp_path):
     run, output, bags = tmp_path/"run", tmp_path/"recovered", tmp_path/"recovered-bags"
     checkpoint = str(run/"best.pt")
     assert main(["train", "--train", str(converted/a), "--output", str(run),
-                 "--epochs","1","--embedding-size","8","--hidden-size","8","--num-layers","1",
+                 "--val", "--num-workers", "0", "--device", "cpu", "--epochs","1","--embedding-size","8","--hidden-size","8","--num-layers","1",
                  "--train-stride","3","--batch-size","16"]) == 0
     assert json.loads((run/"training.json").read_text())["train_windows"] > 0
     assert main(["restore", str(converted/b), "--output", str(output), "--checkpoint", checkpoint,

@@ -1,0 +1,26 @@
+{
+  "checkpoint": "/output/runs/pose_trunk/best.pt",
+  "test_dir": [
+    "/output/continuous/test_set"
+  ],
+  "output": "/output/runs/test",
+  "batch_size": 64,
+  "num_workers": 4,
+  "device": "auto",
+  "rotation_randomize": false,
+  "rotation_max_degrees": 20.0,
+  "mocap_noise": false,
+  "imu_noise": false,
+  "mocap_noise_std_mm": 1.0,
+  "imu_lin_noise_std_mps2": 0.01,
+  "imu_rot_noise_std_degrees": 0.1,
+  "seed": 42,
+  "save_predictions": false,
+  "visualize": false,
+  "visualize_orientation": true,
+  "orientation_arrow_length_m": 0.06,
+  "visualization_output": "/output/runs/test/overlay.gif",
+  "visualize_max_frames": 500,
+  "visualize_max_sequences": 5,
+  "up_axis": "z"
+}

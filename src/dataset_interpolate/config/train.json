@@ -1,0 +1,34 @@
+{
+  "train_dir": [
+    "/output/continuous/train_set"
+  ],
+  "val_dir": [
+    "/output/continuous/val_set"
+  ],
+  "output": "/output/runs/pose_trunk",
+  "epochs": 100,
+  "batch_size": 64,
+  "num_workers": 4,
+  "device": "auto",
+  "imu_orientation": "none",
+  "learning_rate": 0.0003,
+  "weight_decay": 0.0,
+  "embedding_size": 512,
+  "hidden_size": 512,
+  "num_layers": 2,
+  "dropout": 0.2,
+  "velocity_weight": 0.0,
+  "orientation_weight": 0.01,
+  "pose_weight": 1.0,
+  "trunk_weight": 0.01,
+  "grad_clip": 1.0,
+  "seed": 42,
+  "rotation_randomize": true,
+  "rotation_max_degrees": 20.0,
+  "mocap_noise": true,
+  "imu_noise": true,
+  "mocap_noise_std_mm": 1.0,
+  "imu_lin_noise_std_mps2": 0.01,
+  "imu_rot_noise_std_degrees": 0.1,
+  "resume": null
+}

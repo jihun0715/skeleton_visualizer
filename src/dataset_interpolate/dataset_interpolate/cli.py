@@ -29,23 +29,9 @@ def parser():
     c.add_argument("--subject-id", help="Verified subject ID shared by all bags in this invocation")
     c.add_argument("--only", action="append", metavar="RELATIVE_BAG",
                    help="Convert this source-relative bag; repeat to select several")
-    t = sub.add_parser("train", help="Train one pose + trunk checkpoint from clean windows")
-    t.add_argument("--train", nargs="+", type=Path, required=True)
-    t.add_argument("--val", nargs="+", type=Path)
-    t.add_argument("--output", type=Path, required=True, help="New run directory (best.pt and training.json)")
-    t.add_argument("--mode", choices=["none", "no_yaw"], default="none")
-    for name, default in (("epochs",100), ("batch-size",64), ("embedding-size",512),
-                          ("hidden-size",512), ("num-layers",2), ("train-stride",1), ("seed",42)):
-        t.add_argument("--"+name, type=int, default=default)
-    for name, default in (("learning-rate",3e-4), ("dropout",.2), ("mount-degrees",0.),
-                          ("acc-noise",0.), ("gyro-noise",0.), ("orientation-weight",.01),
-                          ("trunk-weight",.01)):
-        t.add_argument("--"+name, type=float, default=default)
-    t.add_argument("--weight-decay", type=float, default=0.,
-                   help="AdamW weight decay (default: 0)")
-    t.add_argument("--velocity-weight", type=float, default=0.,
-                   help="Weight of the non-pelvis pose velocity MSE in (m/s)^2 (default: 0)")
-    t.add_argument("--device", default="cpu")
+    from .config import config_parser
+    config_parser("train", "Train the pose/trunk estimator", sub)
+    config_parser("test", "Evaluate the trained pose/trunk estimator", sub)
     r = sub.add_parser("restore", help="Fill component gaps and optionally export new bags")
     r.add_argument("trials", type=Path, nargs="+")
     r.add_argument("--output", type=Path, required=True, help="New repaired dataset root")
@@ -154,19 +140,6 @@ def convert(args):
     print(summary)
 
 
-def train(args):
-    from .learning import train_model
-    paths, val = trial_paths(args.train), trial_paths(args.val or [])
-    protect_sources(args.output, args.train + (args.val or []))
-    params = {k:v for k,v in vars(args).items() if k not in {"command","train","val","output"}}
-    with new_directory(args.output) as stage:
-        stats = train_model(paths, val, stage/"best.pt", **params)
-        stats["checkpoint"] = "best.pt"
-        stats["settings"] = params
-        write_json(stage/"training.json", stats)
-    print(args.output/"best.pt")
-
-
 def restore(args):
     from .bagio import export_bag
     from .repair import needs_predictions, repair_trial
@@ -222,8 +195,17 @@ def restore(args):
 def run(args):
     if args.command == "convert":
         convert(args)
-    elif args.command == "train":
-        train(args)
+    elif args.command in ("train", "test"):
+        from .config import load_cli_config
+        mode = args.command
+        cli = argparse.Namespace(**{k: v for k, v in vars(args).items() if k != "command"})
+        settings = load_cli_config(cli, mode)
+        if mode == "train":
+            from .train import train
+            train(settings)
+        else:
+            from .test import evaluate
+            evaluate(settings)
     elif args.command == "restore":
         restore(args)
     elif args.command == "evaluate":
@@ -256,7 +238,7 @@ def run(args):
                                    stride=args.stride, imu_orientation=args.imu_orientation)
         print(f"{args.output}: {count} windows")
     else:
-        from .preview import render_clip
+        from .repair_preview import render_clip
         render_clip(read_trial(args.repaired), args.output, args.start, args.duration, args.stride)
         print(args.output)
 

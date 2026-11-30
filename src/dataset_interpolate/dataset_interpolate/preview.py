@@ -1,128 +1,148 @@
-"""Render an offline, fixed-scale 3D clip with per-segment reconstruction provenance."""
+"""Bounded, timestamp-averaged clips from distinct source bags."""
 
-import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import json
 
 import numpy as np
 
-from .schema import MISSING, OBSERVED, ALIGNED, FILLED
-
-CHAINS = (
-    ('Pelvis', 'Trunk', 'HeadNeck'), ('Trunk', 'LUpperArm', 'LForearm', 'LHand'),
-    ('Trunk', 'RUpperArm', 'RForearm', 'RHand'), ('Pelvis', 'LThigh', 'LShank', 'LFoot'),
-    ('Pelvis', 'RThigh', 'RShank', 'RFoot'),
-)
-COLORS = {MISSING: '#b7bdc4', OBSERVED: '#17678a', ALIGNED: '#7bb2c3', FILLED: '#df7321'}
+from .rotations import project_to_so3
 
 
-def _limits(pos):
-    finite = pos[np.isfinite(pos).all(axis=-1)]
-    if not len(finite):
-        # An entirely missing clip is still inspectable in the source matrix.
-        return np.zeros(3), 1.
-    low, high = np.min(finite, axis=0), np.max(finite, axis=0)
-    center = low + (high - low) / 2
-    return center, max(.25, np.max(high - low) * .55)
+def _source(metadata):
+    return (metadata.get("source_bag"), metadata.get("source_fingerprint"), metadata.get("group"))
 
 
-def render_clip(data, output: Path, start=0., duration=3., stride=1):
-    """Write a GIF for [start,start+duration), relative to the bag start, sampling every stride frames."""
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.colors import BoundaryNorm, ListedColormap
-    from matplotlib.figure import Figure
-    from matplotlib.lines import Line2D
-    from PIL import GifImagePlugin, Image
-    from scipy.spatial.transform import Rotation
+class PreviewCollector:
+    """Average overlapping predictions for one bag/group without changing GT."""
 
-    path = Path(output)
-    if path.suffix.lower() != '.gif':
-        raise ValueError('Preview output must end in .gif')
-    if path.exists():
-        raise FileExistsError(f'Preview already exists: {path}')
-    if not np.isfinite(start) or start < 0 or not np.isfinite(duration) or duration <= 0:
-        raise ValueError('Preview requires a nonnegative start and positive duration in seconds')
-    if isinstance(stride, (bool, np.bool_)) or not isinstance(stride, (int, np.integer)) or stride < 1:
-        raise ValueError('Preview stride must be a positive frame count')
-    clock = np.asarray(data['time_ns'])
-    relative = clock - clock[0]
-    begin_ns, end_ns = round(start * 1e9), round((start + duration) * 1e9)
-    start_idx, end_idx = np.searchsorted(relative, [begin_ns, end_ns])
-    frames = np.arange(start_idx, end_idx, stride)
-    if not len(frames):
-        raise ValueError('No frames in the requested preview interval')
-    repaired = 'filled_pos' in data
-    pkey, qkey = ('filled_pos', 'filled_quat') if repaired else ('mocap_pos', 'mocap_quat')
-    skey = 'filled_' if repaired else ''
-    positions, rotations = data[pkey], data[qkey]
-    ps, qs = data[skey + 'pos_source'], data[skey + 'rot_source']
-    names = [str(s) for s in data['segment_names']]
-    edges = [(names.index(a), names.index(b)) for chain in CHAINS for a,b in zip(chain,chain[1:])]
-    center, radius = _limits(positions[start_idx:end_idx])
-    fig = Figure(figsize=(9., 5.2), dpi=95)
-    canvas = FigureCanvasAgg(fig)
-    ax = fig.add_axes([.015, .14, .67, .77], projection='3d')
-    ax.set_box_aspect((1, 1, 1))
-    ax.set(xlabel='x (m)', ylabel='y (m)', zlabel='z (m)')
-    for index, setter in enumerate((ax.set_xlim, ax.set_ylim, ax.set_zlim)):
-        setter(center[index] - radius, center[index] + radius)
-    ax.view_init(elev=17, azim=-62)
-    ax.tick_params(labelsize=8, pad=0)
-    time_label = fig.text(.05, .943, '', fontsize=13, fontweight='bold')
-    lines = [ax.plot([], [], [], linewidth=2)[0] for _ in edges]
-    dots = {k: ax.plot([], [], [], linestyle='', marker='o', color=COLORS[k], markersize=4.8)[0]
-            for k in (OBSERVED, ALIGNED, FILLED)}
-    # Draw the repaired local axes at the known position. All attitude repairs also appear in the table.
-    arrow_lines = [ax.plot([], [], [], color=color, linewidth=1.3)[0]
-                   for color in ('#b13b32', '#47834f', '#405aa1')]
-    table = fig.add_axes([.806, .175, .107, .69])
-    colormap = ListedColormap([COLORS[i] for i in range(4)])
-    cells = table.imshow(np.zeros((len(names), 2)), cmap=colormap,
-                         norm=BoundaryNorm(np.arange(-.5, 4.5), 4), interpolation='nearest', aspect='auto')
-    table.set_xticks([0,1], labels=['XYZ', 'Rot.'])
-    table.set_yticks(np.arange(len(names)), labels=names)
-    table.tick_params(axis='both', which='major', length=0, labelsize=8, pad=4)
-    table.set_title('Pose source', fontsize=10, pad=6)
-    legend = [Line2D([], [], color=COLORS[k], marker='s', linestyle='', label=name) for k,name in
-              [(OBSERVED, 'Observed'), (ALIGNED, 'Time-aligned'), (FILLED, 'Repaired'), (MISSING, 'Missing')]]
-    fig.legend(handles=legend, loc='lower center', ncol=4, frameon=False,
-               bbox_to_anchor=(.5, .02), handletextpad=.3, columnspacing=1.8, fontsize=9)
+    def __init__(self, dataset, max_frames: int, first_index: int = 0, metadata=None):
+        if max_frames < 1:
+            raise ValueError("max_frames must be positive")
+        self.dataset = dataset
+        self.directory = dataset.paths[first_index].parent
+        self.max_frames = max_frames
+        self.frames = {}
+        self.orientation_frames = {}
+        self.trunk_frames = {}
+        self.metadata = dataset.read_window(first_index)["metadata"] if metadata is None else metadata
+        self.source = _source(self.metadata)
 
-    def draw(i):
-        p, q = positions[i], rotations[i]
-        for (a,b), line in zip(edges, lines):
-            pair = p[[a,b]]
-            line.set_data_3d(*pair.T)
-            color = COLORS[FILLED] if FILLED in (ps[i,a],ps[i,b]) else '#55717c'
-            line.set_color(color)
-        for source, artist in dots.items():
-            artist.set_data_3d(*p[ps[i] == source].T)
-        active = (qs[i] == FILLED) & (ps[i] != MISSING) & np.isfinite(q).all(axis=1)
-        ids = np.flatnonzero(active)
-        axes = Rotation.from_quat(q[ids]).as_matrix() if len(ids) else np.empty((0,3,3))
-        for k, artist in enumerate(arrow_lines):
-            segments = np.full((len(ids), 3, 3), np.nan)
-            segments[:, 0] = p[ids]
-            segments[:, 1] = p[ids] + .15 * radius * axes[:,:,k]
-            artist.set_data_3d(*segments.reshape(-1, 3).T)
-        cells.set_data(np.column_stack([ps[i], qs[i]]))
-        time_label.set_text(f'Trial time  {relative[i] * 1e-9:.3f} s')
-        canvas.draw()
-        return Image.fromarray(np.asarray(canvas.buffer_rgba())).convert('RGB').quantize(colors=128)
+    def update(self, indices, predictions, targets, timestamps):
+        for index, prediction, target, time_ns in zip(indices, predictions, targets, timestamps):
+            if self.dataset.paths[index].parent != self.directory:
+                continue
+            metadata = self.dataset.read_window(index)["metadata"]
+            if _source(metadata) == self.source:
+                self.add_window(prediction, target, time_ns)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    frame_duration_ms = max(10, round(1000 * stride / float(data['sample_rate_hz'])))
-    # Encode one frame at a time so a long audit clip need not fit in memory as uncompressed RGBA.
-    with TemporaryDirectory(prefix='.preview-', dir=path.parent) as temp:
-        stage = Path(temp) / 'clip.gif'
-        with stage.open('wb') as fp:
-            for count, frame in enumerate(frames):
-                im = draw(frame)
-                if count == 0:
-                    blocks, _ = GifImagePlugin.getheader(im, info={'loop': 0})
-                    fp.writelines(blocks)
-                fp.writelines(GifImagePlugin.getdata(im, duration=frame_duration_ms,
-                                                      include_color_table=count > 0))
-            fp.write(b';')
-        os.link(stage, path)
-    return path
+    def add_window(self, prediction, target, time_ns, *,
+                   prediction_orientation=None, target_orientation=None, orientation_valid=None,
+                   prediction_trunk_motion=None, target_trunk_motion=None, trunk_motion_valid=None):
+        supplied = [value is not None for value in (prediction_orientation, target_orientation, orientation_valid)]
+        if any(supplied) and not all(supplied):
+            raise ValueError("Preview needs predicted/target orientations and validity together")
+        trunk_supplied = [value is not None for value in (prediction_trunk_motion, target_trunk_motion, trunk_motion_valid)]
+        if any(trunk_supplied) and not all(trunk_supplied):
+            raise ValueError("Preview needs predicted/target trunk motion and validity together")
+        for frame, (stamp, predicted, actual) in enumerate(zip(time_ns, prediction, target)):
+            stamp = int(stamp)
+            if stamp in self.frames:
+                stored = self.frames[stamp]
+                if not np.allclose(stored[0], actual, rtol=0, atol=1e-6):
+                    raise ValueError("Overlapping preview windows disagree on GT at the same timestamp")
+                stored[1] += predicted
+                stored[2] += 1
+            elif len(self.frames) < self.max_frames:
+                self.frames[stamp] = [actual.copy(), predicted.astype(np.float64), 1]
+            if stamp in self.frames and prediction_orientation is not None:
+                gt, pred, valid = target_orientation[frame], prediction_orientation[frame], orientation_valid[frame]
+                if stamp in self.orientation_frames:
+                    stored = self.orientation_frames[stamp]
+                    if not np.array_equal(stored[1], valid) or not np.allclose(stored[0][valid], gt[valid], rtol=0, atol=1e-6):
+                        raise ValueError("Overlapping preview windows disagree on GT orientation")
+                    stored[2] += pred
+                    stored[3] += 1
+                else:
+                    self.orientation_frames[stamp] = [gt.copy(), valid.copy(), pred.astype(np.float64), 1]
+            if stamp in self.frames and prediction_trunk_motion is not None:
+                gt, pred, valid = target_trunk_motion[frame], prediction_trunk_motion[frame], trunk_motion_valid[frame]
+                if stamp in self.trunk_frames:
+                    stored = self.trunk_frames[stamp]
+                    if not np.array_equal(stored[1], valid) or not np.allclose(stored[0][valid], gt[valid], rtol=0, atol=1e-6):
+                        raise ValueError("Overlapping preview windows disagree on trunk GT")
+                    stored[2] += pred
+                    stored[3] += 1
+                else:
+                    self.trunk_frames[stamp] = [gt.copy(), valid.copy(), pred.astype(np.float64), 1]
+
+    def trunk_arrays(self):
+        if not self.trunk_frames:
+            return {}
+        if self.trunk_frames.keys() != self.frames.keys():
+            raise ValueError("Preview trunk predictions are missing for some pose frames")
+        values = [self.trunk_frames[stamp] for stamp in sorted(self.frames)]
+        return {
+            "target_trunk_motion": np.stack([value[0] for value in values]),
+            "trunk_motion_valid": np.stack([value[1] for value in values]),
+            "prediction_trunk_motion": np.stack([value[2] / value[3] for value in values]),
+        }
+
+    def orientation_arrays(self):
+        if not self.orientation_frames:
+            return {}
+        if self.orientation_frames.keys() != self.frames.keys():
+            raise ValueError("Preview orientations are missing for some pose frames")
+        values = [self.orientation_frames[stamp] for stamp in sorted(self.frames)]
+        return {
+            "target_orientation": np.stack([value[0] for value in values]),
+            "orientation_valid": np.stack([value[1] for value in values]),
+            "prediction_orientation": project_to_so3(np.stack([value[2] / value[3] for value in values])),
+        }
+
+    def arrays(self):
+        if not self.frames:
+            raise ValueError("No preview frames collected")
+        stamps = sorted(self.frames)
+        target = np.stack([self.frames[stamp][0] for stamp in stamps])
+        prediction = np.stack([self.frames[stamp][1] / self.frames[stamp][2] for stamp in stamps])
+        times = (np.asarray(stamps, dtype=np.int64) - stamps[0]) / 1e9
+        return target, prediction, times
+
+
+class MultiPreviewCollector:
+    """Keep the first N distinct bags encountered in the sorted test loader.
+
+    One directory/group per bag is used, so duplicate exports or multiple bodies
+    from the same capture cannot consume the whole clip budget or be merged.
+    Missing source metadata falls back to the window directory.
+    """
+
+    def __init__(self, dataset, max_frames: int, max_sequences: int = 5):
+        if max_frames < 1 or max_sequences < 1:
+            raise ValueError("Preview frame and sequence limits must be positive")
+        self.dataset = dataset
+        self.max_frames = max_frames
+        self.max_sequences = max_sequences
+        self.clips = {}
+
+    def update(self, indices, predictions, targets, timestamps, *,
+               prediction_orientation=None, target_orientation=None, orientation_valid=None,
+               prediction_trunk_motion=None, target_trunk_motion=None, trunk_motion_valid=None):
+        for row, (index, prediction, target, time_ns) in enumerate(zip(indices, predictions, targets, timestamps)):
+            directory = self.dataset.paths[index].parent
+            metadata = self.dataset.read_window(index)["metadata"]
+            bag = metadata.get("source_bag") or str(directory)
+            key = json.dumps([bag, metadata.get("source_fingerprint")], sort_keys=True)
+            clip = self.clips.get(key)
+            if clip is None:
+                if len(self.clips) >= self.max_sequences:
+                    continue
+                clip = PreviewCollector(self.dataset, self.max_frames, index, metadata)
+                self.clips[key] = clip
+            if directory == clip.directory and _source(metadata) == clip.source:
+                rotations = ({} if prediction_orientation is None else {
+                    "prediction_orientation": prediction_orientation[row],
+                    "target_orientation": target_orientation[row], "orientation_valid": orientation_valid[row]})
+                motion = ({} if prediction_trunk_motion is None else {
+                    "prediction_trunk_motion": prediction_trunk_motion[row],
+                    "target_trunk_motion": target_trunk_motion[row], "trunk_motion_valid": trunk_motion_valid[row]})
+                clip.add_window(prediction, target, time_ns, **rotations, **motion)

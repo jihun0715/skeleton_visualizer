@@ -2,6 +2,8 @@
 !README.md
 !package.xml
 !pyproject.toml
+!requirements.txt
+!COLCON_IGNORE
 !setup.cfg
 !setup.py
 !resource/
@@ -11,3 +13,6 @@
 !tests/
 !tests/*.py
 tests/test_interpolate_docker_scripts.py
+
+!config/
+!config/*.json
