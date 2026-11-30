@@ -18,7 +18,9 @@ RUN python -m pip install --no-cache-dir '.[test]' && dataset-interpolate --vers
 
 FROM base AS cuda
 # The cu128 wheel installs the user-space CUDA libraries; Docker supplies the host NVIDIA driver.
-RUN python -m pip install --no-cache-dir torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128 \
+RUN python -m pip install --no-cache-dir --timeout 120 'pip>=25.2' \
+    && python -m pip install --no-cache-dir --timeout 120 --resume-retries 5 \
+        torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128 \
     && python -c "import torch; assert torch.version.cuda == '12.8'"
 COPY . .
 RUN python -m pip install --no-cache-dir '.[test]' && dataset-interpolate --version
