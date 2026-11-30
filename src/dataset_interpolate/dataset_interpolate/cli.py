@@ -31,13 +31,17 @@ def parser():
     t.add_argument("--val", nargs="+", type=Path)
     t.add_argument("--output", type=Path, required=True, help="New run directory (best.pt and training.json)")
     t.add_argument("--mode", choices=["none", "no_yaw"], default="none")
-    for name, default in (("epochs",10), ("batch-size",64), ("embedding-size",512),
+    for name, default in (("epochs",100), ("batch-size",64), ("embedding-size",512),
                           ("hidden-size",512), ("num-layers",2), ("train-stride",1), ("seed",42)):
         t.add_argument("--"+name, type=int, default=default)
     for name, default in (("learning-rate",3e-4), ("dropout",.2), ("mount-degrees",0.),
                           ("acc-noise",0.), ("gyro-noise",0.), ("orientation-weight",.01),
                           ("trunk-weight",.01)):
         t.add_argument("--"+name, type=float, default=default)
+    t.add_argument("--weight-decay", type=float, default=0.,
+                   help="AdamW weight decay (default: 0)")
+    t.add_argument("--velocity-weight", type=float, default=0.,
+                   help="Weight of the non-pelvis pose velocity MSE in (m/s)^2 (default: 0)")
     t.add_argument("--device", default="cpu")
     r = sub.add_parser("restore", help="Fill component gaps and optionally export new bags")
     r.add_argument("trials", type=Path, nargs="+")

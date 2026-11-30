@@ -2,9 +2,11 @@ import json
 
 import numpy as np
 import pytest
+import torch
 from scipy.spatial.transform import Rotation
 
-from dataset_interpolate.learning import checkpoint_splits, predict_trial, train_model
+from dataset_interpolate.cli import parser
+from dataset_interpolate.learning import _epoch, checkpoint_splits, predict_trial, train_model
 from dataset_interpolate.schema import ALIGNED, MISSING, OBSERVED, SCHEMA, SEGMENTS, save_trial, trunk_targets
 from dataset_interpolate.windows import augmented, features, labels, window_starts
 
@@ -70,6 +72,46 @@ def test_target_coordinates_and_sources():
     np.testing.assert_array_equal(window_starts(good, 4), [0, 1, 6, 7, 8, 9, 10, 11])
 
 
+def test_train_cli_defaults_and_weight_overrides():
+    command = ['train', '--train', 'train', '--output', 'run']
+    defaults = vars(parser().parse_args(command))
+    expected = dict(learning_rate=.0003, weight_decay=0., embedding_size=512, hidden_size=512,
+                    num_layers=2, dropout=.2, velocity_weight=0., orientation_weight=.01,
+                    trunk_weight=.01, batch_size=64, epochs=100)
+    assert {key: defaults[key] for key in expected} == expected
+    tuned = parser().parse_args([*command, '--weight-decay', '.02', '--velocity-weight', '.25'])
+    assert (tuned.weight_decay, tuned.velocity_weight) == (.02, .25)
+
+
+def test_pose_velocity_compares_motion_in_metres_per_second():
+    # Two frames at 10 Hz. The non-root target advances 0.1 m along each axis.
+    target = torch.zeros(1, 2, 2, 3)
+    target[:, 1, 0] = 10.  # A root residual must contribute neither position nor velocity loss.
+    target[:, 1, 1] = .1
+    row = dict(x=torch.zeros(1, 2, 1), pose=target,
+               rotation=torch.eye(3).expand(1, 2, 2, 3, 3), rot_ok=torch.ones(1, 2, 2, dtype=torch.bool),
+               trunk=torch.zeros(1, 2, 4), trunk_ok=torch.ones(1, 2, 4, dtype=torch.bool))
+
+    class FramePositions(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.positions = torch.nn.Parameter(torch.zeros_like(target))
+            self.register_buffer('nonroot', torch.tensor([1]))
+
+        def forward(self, x):
+            return dict(pose=self.positions, rotation=row['rotation'], trunk=row['trunk'])
+
+    model = FramePositions()
+    weights = dict(orientation_weight=0., trunk_weight=0., sample_rate_hz=10., velocity_weight=.25)
+    val = _epoch(model, [row], 'cpu', **weights)
+    train = _epoch(model, [row], 'cpu', optimizer=torch.optim.SGD(model.parameters(), lr=.01), **weights)
+    for metrics in (train, val):
+        assert metrics['pose_velocity_mse'] == pytest.approx(1.)
+        assert metrics['loss'] == pytest.approx(.005 + .25)
+    # Only the velocity error moves the first frame, whose initial position error was zero.
+    assert (model.positions[0, 0, 1] < 0).all()
+
+
 def test_training_and_target_free_inference(tmp_path):
     data = trial()
     data['pos_source'][1, 0] = MISSING
@@ -84,6 +126,7 @@ def test_training_and_target_free_inference(tmp_path):
     # Only starts 9, 10 and 11 are clean across positions, all rotations and trunk components.
     assert stats['train_windows'] == 3 and stats['val_windows'] == 12
     assert stats['best_epoch'] == 1 and np.isfinite(stats['history'][0]['val']['loss'])
+    assert stats['history'][0]['val']['pose_velocity_mse'] is None
     assert checkpoint_splits(checkpoint)['val_bag_ids'] == ['two']
     # No mocap, derived trunk labels, GT masks or unused IMU orientation available at inference.
     inputs = {k: data[k] for k in ['acc_sensor', 'gyro', 'acc_valid', 'gyro_valid', 'time_ns',

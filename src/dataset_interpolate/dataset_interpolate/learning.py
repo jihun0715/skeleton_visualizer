@@ -92,11 +92,15 @@ class _Windows(Dataset):
         return row
 
 
-def _epoch(model, loader, device, orientation_weight, trunk_weight, optimizer=None):
+def _epoch(model, loader, device, orientation_weight, trunk_weight, *,
+           sample_rate_hz, velocity_weight, optimizer=None):
     """Training and validation metrics are weighted by valid labels across batches."""
     model.train(optimizer is not None)
-    numerators = np.zeros(8)
-    denominators = np.zeros(8)
+    loss_keys = ('position_mse', 'rotation_mse', 'height_mse', 'velocity_mse', 'pose_velocity_mse')
+    loss_weights = (1., orientation_weight, trunk_weight, trunk_weight, velocity_weight)
+    keys = (*loss_keys, 'mpjpe_mm', 'rotation_deg', 'height_mae_m', 'velocity_mae_mps')
+    numerators = np.zeros(len(keys))
+    denominators = np.zeros(len(keys))
     with torch.set_grad_enabled(optimizer is not None):
         for row in loader:
             row = {key: value.to(device) for key, value in row.items()}
@@ -107,10 +111,13 @@ def _epoch(model, loader, device, orientation_weight, trunk_weight, optimizer=No
             h = (pred['trunk'][..., 0] - row['trunk'][..., 0])[hmask]
             v = (pred['trunk'][..., 1:] - row['trunk'][..., 1:])[vmask]
             values = [diff.square(), (a - b).square(), h.square(), v.square()]
-            loss = values[0].mean()
-            for values_i, weight in zip(values[1:], (orientation_weight, trunk_weight, trunk_weight)):
-                if weight and values_i.numel():
-                    loss = loss + weight * values_i.mean()
+            # Difference within each window: predicted minus labelled joint velocity in m/s.
+            if velocity_weight:
+                values.append((diff.diff(dim=1) * sample_rate_hz).square())
+            else:
+                values.append(diff.new_empty((0,)))
+            loss = sum(weight * value.mean() for weight, value in zip(loss_weights, values)
+                       if weight and value.numel())
             if not torch.isfinite(loss).item():
                 raise ValueError('Non-finite loss on a supervised window')
             if optimizer is not None:
@@ -124,11 +131,9 @@ def _epoch(model, loader, device, orientation_weight, trunk_weight, optimizer=No
                            torch.rad2deg(torch.acos(cosine.clamp(-1., 1.))), h.abs(), v.abs()]
                 numerators += torch.stack([x.detach().sum() for x in values]).cpu().numpy()
                 denominators += [x.numel() for x in values]
-    keys = ('position_mse', 'rotation_mse', 'height_mse', 'velocity_mse',
-            'mpjpe_mm', 'rotation_deg', 'height_mae_m', 'velocity_mae_mps')
     stats = {key: float(n / d) if d else None for key, n, d in zip(keys, numerators, denominators)}
-    stats['loss'] = (stats['position_mse'] + orientation_weight * (stats['rotation_mse'] or 0.)
-                     + trunk_weight * ((stats['height_mse'] or 0.) + (stats['velocity_mse'] or 0.)))
+    stats['loss'] = sum(weight * stats[key] for key, weight in zip(loss_keys, loss_weights)
+                        if weight and stats[key] is not None)
     return stats
 
 
@@ -146,10 +151,11 @@ def _save_checkpoint(path, checkpoint, first):
             Path(tmp.name).unlink(missing_ok=True)
 
 
-def train_model(train_paths, val_paths, output, *, epochs=10, batch_size=64, hidden_size=512,
+def train_model(train_paths, val_paths, output, *, epochs=100, batch_size=64, hidden_size=512,
                 embedding_size=512, num_layers=2, mode='none', device='cpu', window_frames=None,
                 train_stride=1, learning_rate=3e-4, mount_degrees=0., acc_noise=0., gyro_noise=0.,
-                seed=42, dropout=0.2, orientation_weight=0.01, trunk_weight=0.01):
+                seed=42, dropout=0.2, orientation_weight=0.01, trunk_weight=0.01,
+                weight_decay=0., velocity_weight=0.):
     """Fit from explicit trial splits. Output is a new best-checkpoint file."""
     if mode not in CHANNELS:
         raise ValueError("mode must be 'none' or 'no_yaw'")
@@ -161,9 +167,13 @@ def train_model(train_paths, val_paths, output, *, epochs=10, batch_size=64, hid
         raise ValueError('window_frames must be an integer >= 2')
     if not math.isfinite(learning_rate) or learning_rate <= 0 or not 0 <= dropout < 1:
         raise ValueError('Expected learning_rate > 0 and dropout in [0,1)')
-    if not 0 <= mount_degrees <= 180 or not all(math.isfinite(v) and v >= 0 for v in
-                                                  (acc_noise, gyro_noise, orientation_weight, trunk_weight)):
-        raise ValueError('Noise and loss weights must be nonnegative, mounting angle in [0,180]')
+    if not 0 <= mount_degrees <= 180:
+        raise ValueError('mount_degrees must be in [0,180]')
+    for name, value in dict(acc_noise=acc_noise, gyro_noise=gyro_noise, weight_decay=weight_decay,
+                            orientation_weight=orientation_weight, trunk_weight=trunk_weight,
+                            velocity_weight=velocity_weight).items():
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f'{name} must be finite and nonnegative')
     path = Path(output)
     if path.exists():
         raise FileExistsError(f'Choose a new checkpoint path: {path}')
@@ -186,14 +196,16 @@ def train_model(train_paths, val_paths, output, *, epochs=10, batch_size=64, hid
                 pelvis_index=train.layout['segment_names'].index('Pelvis'), embedding_size=embedding_size,
                 hidden_size=hidden_size, num_layers=num_layers, dropout=dropout)
     model = NineIMUModel(**arch).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     train_loader = DataLoader(train, batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(val, batch_size=batch_size) if val else None
     history = []
     best_epoch, best_loss = 0, math.inf
+    epoch_options = dict(orientation_weight=orientation_weight, trunk_weight=trunk_weight,
+                         velocity_weight=velocity_weight, sample_rate_hz=train.layout['sample_rate_hz'])
     for epoch in range(1, epochs + 1):
-        stats = _epoch(model, train_loader, device, orientation_weight, trunk_weight, optimizer)
-        valid = _epoch(model, val_loader, device, orientation_weight, trunk_weight) if val else None
+        stats = _epoch(model, train_loader, device, optimizer=optimizer, **epoch_options)
+        valid = _epoch(model, val_loader, device, **epoch_options) if val else None
         history.append({'epoch': epoch, 'train': stats, 'val': valid})
         print(json.dumps(history[-1], allow_nan=False), file=sys.stderr, flush=True)
         score = (valid or stats)['loss']

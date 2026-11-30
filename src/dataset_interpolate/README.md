@@ -41,7 +41,7 @@ python -m dataset_interpolate convert /dataset /output/continuous --position-uni
 # 2. 학습·검증용 촬영을 명시한다. best.pt와 training.json을 함께 저장한다.
 python -m dataset_interpolate train \
   --train /output/continuous/S01 --val /output/continuous/S02 \
-  --output /output/runs/pose_trunk --epochs 30 --device cuda
+  --output /output/runs/pose_trunk --device cuda
 
 # 3. 검증용 정상 모캡을 가려 보간법을 비교한다.
 python -m dataset_interpolate evaluate /output/continuous/S02 \
@@ -69,7 +69,21 @@ python -m dataset_interpolate restore /output/continuous/S03 \
 
 ### 학습 데이터와 체크포인트
 
-모델은 새 패키지에서 구현한 입력층과 양방향 LSTM을 공유한다. 기본 입력 임베딩·은닉 크기는 각각 512이고 LSTM은 2층이다. `pose_head`는 골반 상대 위치와 yaw를 정규화한 각 부위 회전을, `trunk_head`는 몸통 원점의 전역 높이(m)와 몸통 좌표계 속도(m/s) 3축을 예측한다. 매 프레임의 모델 입력은 9개 IMU다.
+모델은 매 프레임 9개 IMU를 입력받고 두 헤드가 양방향 LSTM의 출력을 공유한다. `pose_head`는 골반 상대 위치와 yaw를 정규화한 각 부위 회전을, `trunk_head`는 몸통 원점의 전역 높이(m)와 몸통 좌표계 속도(m/s) 3축을 예측한다. 학습에는 이 두 헤드만 사용한다.
+
+위 학습 예시는 아래 기본값으로 100 epoch를 실행한다. 값을 조정하려면 `train` 명령에 해당 옵션을 추가한다. 적용한 값은 실행 디렉터리의 `training.json`에서 `settings`로 확인할 수 있다.
+
+| 설정 | `train` 옵션 | 기본값 |
+|---|---|---|
+| AdamW 학습률 / weight decay | `--learning-rate` / `--weight-decay` | 0.0003 / 0 |
+| 임베딩 크기 / 방향별 은닉 크기 | `--embedding-size` / `--hidden-size` | 512 / 512 |
+| BiLSTM 층 수 / dropout | `--num-layers` / `--dropout` | 2 / 0.2 |
+| 자세 속도 손실 가중치 | `--velocity-weight` | 0 |
+| 자세 회전 손실 가중치 | `--orientation-weight` | 0.01 |
+| 몸통 높이·속도 손실 가중치 | `--trunk-weight` | 0.01 |
+| 배치 크기 / epoch 수 | `--batch-size` / `--epochs` | 64 / 100 |
+
+`--velocity-weight`는 골반을 제외한 각 부위의 정규화된 위치에서 인접 프레임 간 차분에 샘플링 주파수를 곱해 구한 속도(m/s)의 예측 오차에 적용한다. 기본값 0에서는 이 손실을 끈다. 몸통 좌표계 속도는 별도로 `--trunk-weight`를 적용해 학습한다.
 
 - 기본 `--mode none`은 센서 로컬 가속도·각속도 54열이다. 가속도만 30으로 나눈다. `--mode no_yaw`는 roll/pitch를 추가한 72열이다. 복원은 체크포인트에 저장된 모드를 사용한다.
 - 기본 학습에서는 1초 내내 선택한 IMU 채널, 모든 표적 위치·회전, 골반/허벅지 좌표 기준, 몸통 정답이 유효해야 한다. 복원한 값은 모델 학습 정답에서 제외한다. 정상 주기 안에서 공통 시간축에 정렬한 값은 사용할 수 있다. `none` 모드에서는 입력 IMU 방향의 유효성이 윈도우 선택에 영향을 주지 않는다.
