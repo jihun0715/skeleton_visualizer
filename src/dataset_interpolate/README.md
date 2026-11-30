@@ -1,17 +1,16 @@
 # dataset_interpolate
 
-9개 IMU와 모캡을 기록한 ROS 2 bag에서 부위별 자세 공백을 복원하는 오프라인 패키지다. 촬영 한 회를 **연속 NPZ 하나**로 저장하고, 그중 깨끗한 1초 윈도우로 학습한다. 복원 시에는 IMU를 1초씩 겹쳐 읽어 전체 시각의 예측을 합친다. 결측이 여러 윈도우에 걸쳐도 해당 부위가 실제로 사라지고 다시 관측된 양끝에서 한 번 보정한다.
+9개 IMU와 모캡을 기록한 ROS 2 bag에서 부위별 자세 공백을 복원하는 오프라인 패키지다. 촬영 한 회를 **연속 NPZ 하나**로 저장한다. 학습은 여기서 IMU 입력과 모캡 위치 정답이 유효한 1초 윈도우를 뽑아 사용한다. 복원은 촬영 전체에서 IMU 윈도우를 한 프레임씩 옮기며 겹치는 예측을 합친다. 기본 방법 D는 결측이 여러 윈도우에 걸쳐도 해당 부위의 양끝 모캡 관측에 맞춰 한 번 보정한다.
 
 ## Docker로 시작하기
 
 호스트의 `soccer_ws` 디렉터리에서 실행한다. Docker 이미지에는 패키지 소스, PyTorch, rosbag 입출력 도구와 테스트가 들어 있다. 코드를 수정한 후에는 이미지를 다시 빌드한다.
 
-먼저 원본 bag과 결과를 보관할 **서로 다른 호스트 디렉터리**를 지정한다. 아래 경로는 사용 예시이므로 실제 경로로 바꾼다.
+작업 PC에서 원본 bag과 결과를 보관할 **서로 다른 호스트 디렉터리**를 지정한다. 아래는 `Soccer_Mocap`을 읽고 `Interpolated_Mocap`에 쓰는 설정이다. 경로를 `--dataset`과 `--output`에 직접 써도 된다.
 
 ```bash
-RAW_DIR=/data/soccer/raw
-RESULT_DIR=/data/soccer/results
-mkdir -p "$RESULT_DIR"
+RAW_DIR=/home/jihun/Documents/soccer_proj/Soccer_Mocap
+RESULT_DIR=/home/jihun/Documents/soccer_proj/Interpolated_Mocap
 ```
 
 **NVIDIA GPU를 사용하는 Linux AMD64 호스트**에서는 기본 이미지 `dataset-interpolate:latest`를 빌드한다. CUDA 12.8과 PyTorch 2.9.1을 사용하며, 호스트 Docker에서 NVIDIA GPU에 접근할 수 있어야 한다. 아래 명령은 0번 GPU를 컨테이너에 연결한다.
@@ -32,7 +31,7 @@ mkdir -p "$RESULT_DIR"
 
 ## 전체 실행 예시
 
-이제 **컨테이너 Bash 안에서** 다음 명령을 실행한다. `S01`, `S02`, `S03`, `kick_01`은 사용 예시다. 여기서는 서로 다른 피험자의 촬영을 학습·검증·시험으로 나눈다. GPU 예시의 `--device cuda`는 CPU 컨테이너에서 `--device cpu`로 바꾼다.
+아래 명령은 **컨테이너 Bash 안에서** 실행한다. 원본의 `train_set`, `val_set`, `test_set` 디렉터리 이름은 변환 후에도 유지된다. 이미 `/output/continuous`에 변환한 연속 NPZ가 있으면 2단계부터 시작한다. CPU 컨테이너에서는 `--device cpu`를 사용한다.
 
 ```bash
 # 1. 각 metadata.yaml을 촬영 한 회로 읽고 원본의 상대 경로를 유지한다.
@@ -40,22 +39,24 @@ python -m dataset_interpolate convert /dataset /output/continuous --position-uni
 
 # 2. 학습·검증용 촬영을 명시한다. best.pt와 training.json을 함께 저장한다.
 python -m dataset_interpolate train \
-  --train /output/continuous/S01 --val /output/continuous/S02 \
+  --train /output/continuous/train_set --val /output/continuous/val_set \
   --output /output/runs/pose_trunk --device cuda
 
-# 3. 검증용 정상 모캡을 가려 보간법을 비교한다.
-python -m dataset_interpolate evaluate /output/continuous/S02 \
+# 3. val_set의 정상 모캡을 일부러 가리고 A~D의 복원 결과를 가려 둔 원본과 비교한다.
+python -m dataset_interpolate evaluate /output/continuous/val_set \
   --checkpoint /output/runs/pose_trunk/best.pt --split validation \
   --durations 0.1 0.5 1 2 3 --patterns foot leg mixed pelvis all \
   --output /output/validation --device cuda
 
-# 4. 선택한 방법으로 복원 NPZ와 새 bag을 한 번에 만든다.
-python -m dataset_interpolate restore /output/continuous/S03 \
+# 4. 검증에서 D를 선택한 경우, 변환된 모든 촬영을 복원해 NPZ와 새 bag을 함께 쓴다.
+python -m dataset_interpolate restore /output/continuous \
   --checkpoint /output/runs/pose_trunk/best.pt --method D --max-gap 3 \
   --output /output/repaired_npz --bag-output /output/repaired_bags --device cuda
 ```
 
-`--bag-output`을 생략하면 원본 bag 없이 연속 NPZ와 체크포인트만으로 복원한다. 검증에서 결정한 조건을 고정한 후, 시험용 촬영은 `evaluate ... --split test`로 별도로 평가한다. 검증 모드는 학습 bag과의 중복을, 시험 모드는 학습·검증 양쪽과의 중복을 거부한다. 피험자 ID가 양쪽에 기록돼 있으면 ID 중복도 검사한다.
+3단계는 모델 가중치를 고정한 채 방법별 복원율과 오차를 `/output/validation/evaluation.json`에 기록한다. 독립 시험 점수가 필요하면 선택한 조건을 고정하고 `/output/continuous/test_set`에서 `evaluate`를 `--split test`로 실행한다. 정상 윈도우에서 **모델 자체의 자세 오차**를 보려면 `python -m dataset_interpolate test --device cuda`를 사용한다.
+
+4단계에서는 `/output/continuous` 아래의 모든 `trial.npz`를 읽으므로 학습·검증 촬영도 복원 결과에 포함된다. `--bag-output`을 생략하면 연속 NPZ와 체크포인트만으로 복원 NPZ를 만든다. 반면 `evaluate`는 검증용 촬영이 학습 bag과 겹치거나 시험용 촬영이 학습·검증 bag과 겹치면 오류를 낸다. 양쪽에 피험자 ID가 있으면 ID 중복도 검사한다.
 
 ### 변환 전 확인할 항목
 
@@ -63,7 +64,8 @@ python -m dataset_interpolate restore /output/continuous/S03 \
 - 실제 착용표를 반영하려면 호스트의 `$RESULT_DIR/sensors.json`에 저장한 뒤 `--sensors /output/sensors.json`으로 **9개씩 같은 순서**의 `imu_topics`와 `imu_names` 문자열 목록을 전달한다. 같은 체크포인트를 적용할 trial들은 이 순서와 샘플링 주파수가 같아야 한다.
 - 기본값은 50 Hz, 입력 모캡 위치 mm, 내부 단위 m, quaternion 순서 xyzw다. `--rate`와 `--position-unit {mm,cm,m}`으로 지정할 수 있다. 전역 Z축이 위쪽이고 바닥 z=0이며, 모캡 회전은 세그먼트→전역 방향이라는 전제를 수집 설정과 대조한다.
 - 활성 Body 그룹이 여러 개이면 변환 명령이 후보를 표시한다. 착용자의 그룹을 `--group /Body0_dynamic`처럼 지정한다. 각 그룹 안에서만 15개 세그먼트를 찾는다.
-- 여러 bag 중 하나만 고르거나 중단된 일괄 변환의 나머지를 처리할 때는 **같은 원본 루트**에 `--only S01/kick_01`을 사용한다. 여러 번 지정할 수 있다. 확인한 피험자 ID는 `--subject-id S01`로 해당 호출의 모든 bag에 기록한다.
+- 일괄 변환 중 선택 토픽에 IMU 메시지가 하나도 없는 bag은 건너뛰고 다음 bag을 읽는다. 건너뛴 bag과 사유는 `/output/continuous/conversion-failures-*.json`에 기록한다. 일부 IMU만 있는 bag도 변환될 수 있으며, 모델에 쓸 수 있는 구간은 학습·추론 시 판정한다.
+- 일부 bag만 변환할 때는 `--only`에 **같은 원본 루트 기준 bag 상대 경로**를 전달한다. 여러 번 지정할 수 있다. `--subject-id`에 지정한 피험자 ID는 해당 호출의 모든 bag에 적용된다.
 - 원본과 동일 녹화의 `_humble` 사본을 함께 보관했다면 학습·평가에는 한쪽만 선택한다. 복사본은 원본 메시지와 시각으로 계산한 bag ID로 식별한다.
 - 변환 결과의 `inventory.json`에는 토픽별 메시지 수, 주기, 간격 공백, 무효값, 헤더 시각 이상 등이 들어 있다. 측정된 토픽과 단위를 여기서 먼저 확인한다. IMU covariance의 -1 표시는 기록하고, 채널 유효성은 실제 수치로 판정한다.
 
@@ -71,7 +73,15 @@ python -m dataset_interpolate restore /output/continuous/S03 \
 
 모델은 매 프레임 9개 IMU를 입력받고 두 헤드가 양방향 LSTM의 출력을 공유한다. `pose_head`는 골반 상대 위치와 yaw를 정규화한 각 부위 회전을, `trunk_head`는 몸통 원점의 전역 높이(m)와 몸통 좌표계 속도(m/s) 3축을 예측한다. 학습에는 이 두 헤드만 사용한다.
 
-위 학습 예시는 아래 기본값으로 100 epoch를 실행한다. 값을 조정하려면 `train` 명령에 해당 옵션을 추가한다. 적용한 값은 실행 디렉터리의 `training.json`에서 `settings`로 확인할 수 있다.
+**어떤 1초 윈도우를 쓰는가**
+
+1. **시간 정렬** — 원본 패킷의 값을 공통 시간축에 맞춘다. 그리드 시각과 일치하는 유효한 관측은 그대로 쓴다. 그 사이의 시각은 바로 앞뒤 패킷이 모두 유효하고 **두 패킷의 시각 차이가 100 ms 이하**일 때 채운다. 벡터·위치는 선형 보간, 회전은 SLERP를 쓴다. 이 기준으로 정렬한 모캡은 학습 정답에 포함한다.
+2. **윈도우 채택** — 기본 50 Hz에서 연속 50프레임 모두에 9개 IMU의 선택 입력, 15개 부위의 모캡 위치, 양쪽 허벅지로 구한 방위가 유효해야 한다. `--mode none`은 센서 로컬 가속도·각속도 54열을 사용하고, `--mode no_yaw`는 roll/pitch를 포함한 72열을 사용한다. 가속도만 30으로 나눈다. `--train-stride`는 시작 프레임 간격이며 기본값은 1이다.
+3. **부분 정답** — 채택된 윈도우에서 모캡 회전이나 몸통 높이·속도가 일부 비면 **해당 프레임·부위·성분만 손실 계산에서 제외**한다. 예를 들어 왼발 회전만 비면 같은 프레임의 왼발 위치, 오른발 회전, 다른 유효한 정답은 학습에 쓰인다. 모델이 복원한 값은 9-IMU 모델의 학습 정답에서 제외한다.
+
+**100 ms는 학습용 시간 정렬 기준**이다. 실제 복원에서 메울 결측의 최대 길이는 `restore --max-gap`(초, 기본 3)으로 정한다. 기존 연속 NPZ에 저장한 원본 패킷으로 학습 시 다시 정렬하므로, 윈도우 채택 기준 변경만으로 bag을 재변환할 필요는 없다.
+
+아래 기본값은 배포된 [학습 설정](config/train.json) 기준이다. `train` 명령의 옵션으로 값을 바꿀 수 있다.
 
 | 설정 | `train` 옵션 | 기본값 |
 |---|---|---|
@@ -82,13 +92,16 @@ python -m dataset_interpolate restore /output/continuous/S03 \
 | 자세 회전 손실 가중치 | `--orientation-weight` | 0.01 |
 | 몸통 높이·속도 손실 가중치 | `--trunk-weight` | 0.01 |
 | 배치 크기 / epoch 수 | `--batch-size` / `--epochs` | 64 / 100 |
+| IMU별 장착각 증강 | `--rotation-randomize` / `--rotation-max-degrees` | 켬 / 최대 20° |
+| 골반을 제외한 모캡 위치 노이즈 | `--mocap-noise` / `--mocap-noise-std-mm` | 켬 / 표준편차 1 mm |
+| IMU 가속도 노이즈 | `--imu-noise` / `--imu-lin-noise-std-mps2` | 켬 / 표준편차 0.01 m/s² |
+| IMU 방향 노이즈 (`no_yaw`의 tilt) | `--imu-rot-noise-std-degrees` | 회전벡터 성분당 표준편차 0.1° |
 
 `--velocity-weight`는 골반을 제외한 각 부위의 정규화된 위치에서 인접 프레임 간 차분에 샘플링 주파수를 곱해 구한 속도(m/s)의 예측 오차에 적용한다. 기본값 0에서는 이 손실을 끈다. 몸통 좌표계 속도는 별도로 `--trunk-weight`를 적용해 학습한다.
 
-- 기본 `--mode none`은 센서 로컬 가속도·각속도 54열이다. 가속도만 30으로 나눈다. `--mode no_yaw`는 roll/pitch를 추가한 72열이다. 복원은 체크포인트에 저장된 모드를 사용한다.
-- 기본 학습에서는 1초 내내 선택한 IMU 채널, 모든 표적 위치·회전, 골반/허벅지 좌표 기준, 몸통 정답이 유효해야 한다. 복원한 값은 모델 학습 정답에서 제외한다. 정상 주기 안에서 공통 시간축에 정렬한 값은 사용할 수 있다. `none` 모드에서는 입력 IMU 방향의 유효성이 윈도우 선택에 영향을 주지 않는다.
-- `--train-stride`는 학습 윈도우의 시작 간격(프레임)이다. 복원 추론에서는 한 프레임씩 옮긴다. `--mount-degrees`, `--acc-noise`, `--gyro-noise`는 선택적인 학습 증강이며 기본값은 0이다.
-- 검증 경로를 생략하면 학습 손실로 체크포인트를 선택한다. 피험자 ID가 없으면 사람이 촬영 목록을 나눠야 한다. 센서 라벨과 촬영 ID를 폴더 이름에서 추측하지 않는다.
+학습 증강은 윈도우 안에서 같은 오프셋을 쓰며 매 epoch 다시 뽑는다. 장착각 변화는 `none`에서도 가속도와 각속도에 적용한다. 검증은 증강 없이 수행한다.
+
+학습 시작 시 실제 채택된 train·val 윈도우 수를 출력하고, 각 epoch의 배치 진행률을 표시한다. 기본 설정은 `val_set`의 평균 위치 오차(MPJPE, mm)가 가장 낮은 epoch를 `best.pt`로 저장한다. 검증 없이 학습하려면 경로 없이 `--val`을 명시한다. 이때는 학습 pose loss로 선택한다. `last.pt`는 학습 재개용이며, 완료 후 `training.json`의 `train_windows`, `val_windows`, `windows_by_bag`에서 실제 학습량을 확인할 수 있다.
 
 ### 검증과 복원 방법
 
@@ -118,22 +131,25 @@ python -m dataset_interpolate restore /output/continuous/S03 \
 
 ## 출력 경로와 데이터 읽기
 
-원본이 `/dataset/S03/kick_01/`이면 각 단계가 같은 상대 경로를 보존한다. 아래 결과는 모두 호스트의 `$RESULT_DIR`에서도 확인할 수 있다. 단일 bag을 변환 입력으로 줄 때는 그 bag 이름을 상대 경로로 사용한다.
+아래에서 `<bag 상대 경로>`는 `/dataset`부터 해당 `metadata.yaml`의 부모 디렉터리까지의 경로다. 변환·복원 결과에는 세트 이름과 그 아래의 촬영 디렉터리 구조가 보존된다. 단일 bag을 변환 입력으로 주면 해당 bag 이름을 상대 경로로 사용한다.
 
 ```text
-/output/continuous/S03/kick_01/{trial.npz, inventory.json}
-/output/repaired_npz/S03/kick_01/{repaired.npz, gaps.json}
-/output/repaired_bags/S03/kick_01/{metadata.yaml, 저장 파일, repair_sources.npz}
+/output/continuous/<bag 상대 경로>/{trial.npz, inventory.json}
+/output/repaired_npz/<bag 상대 경로>/{repaired.npz, gaps.json}
+/output/repaired_bags/<bag 상대 경로>/{metadata.yaml, SQLite3 또는 MCAP 파일, repair_sources.npz}
 ```
 
 NPZ는 `allow_pickle=False`로 읽는다. `time_ns`는 bag 기록 시각 기준 공통 격자, `acc_sensor`·`gyro`는 [시간,9,3], `mocap_pos`·`mocap_quat`는 [시간,15,3/4]이다. 센서·부위 순서는 파일의 `imu_names`·`segment_names`에서 확인한다. 세그먼트 번호 j의 `raw_time_{j}`, `raw_header_{j}`, `raw_pos_{j}`, `raw_quat_{j}`는 원래 수신한 시각과 성분을 보관한다. `raw_pos_qc_{j}`·`raw_rot_qc_{j}`의 비트 1·2는 각각 장시간 값 반복·급변 의심 표시다. 이 표시는 실측값을 자동 삭제하지 않는다.
 
-`repaired.npz`는 원래 배열과 `filled_pos`, `filled_quat`를 함께 담는다. `filled_pos_source`·`filled_rot_source` 값은 **0 미복원, 1 원관측, 2 정상 시간 정렬, 3 복원**이다. `pos_gap_id`·`rot_gap_id`로 `gaps.json`의 구간별 방법·경계 잔차·보류 사유를 찾을 수 있다. 보간법이 채운 프레임 수를 확인하는 예시는 다음과 같다.
+`repaired.npz`는 원래 배열과 `filled_pos`, `filled_quat`를 함께 담는다. `filled_pos_source`·`filled_rot_source` 값은 **0 미복원, 1 원관측, 2 정상 시간 정렬, 3 복원**이다. `pos_gap_id`·`rot_gap_id`로 `gaps.json`의 구간별 방법·경계 잔차·보류 사유를 찾을 수 있다. 다음 예시는 4단계 후 생성된 파일 중 하나를 찾아 왼발 위치가 복원된 프레임 수와 시각을 출력한다.
 
 ```python
+from pathlib import Path
 import numpy as np
 
-with np.load("/output/repaired_npz/S03/kick_01/repaired.npz", allow_pickle=False) as trial:
+path = next(Path("/output/repaired_npz").rglob("repaired.npz"))
+print(path)
+with np.load(path, allow_pickle=False) as trial:
     foot = trial["segment_names"].tolist().index("LFoot")
     filled = trial["filled_pos_source"][:, foot] == 3
     seconds = (trial["time_ns"] - trial["time_ns"][0]) * 1e-9
@@ -148,13 +164,13 @@ with np.load("/output/repaired_npz/S03/kick_01/repaired.npz", allow_pickle=False
 아래 명령은 이미 생성한 복원 NPZ를 사용한다. bag을 따로 내보낼 때는 원본 토픽 복사를 위해 원본 bag이 필요하다. 연속 NPZ의 원본 경로는 `/dataset/...`로 기록하므로 다음 실행에서도 같은 bag 루트를 `/dataset`에 마운트한다. 상대 경로까지 바뀌었다면 `--original-bag`에 컨테이너에서 보이는 새 경로를 준다. 원본 ID를 대조한 뒤 결과를 공개한다.
 
 ```bash
-FIXED=/output/repaired_npz/S03/kick_01/repaired.npz
+FIXED=$(find /output/repaired_npz -type f -name repaired.npz -print -quit)
 python -m dataset_interpolate export-bag "$FIXED" \
-  --original-bag /dataset/S03/kick_01 --output /output/exported_bags
+  --output /output/exported_bags
 python -m dataset_interpolate preview "$FIXED" \
-  --start 0 --duration 4 --stride 2 --output /output/kick_review.gif
+  --start 0 --duration 4 --stride 2 --output /output/trial_review.gif
 python -m dataset_interpolate export-windows "$FIXED" \
-  --include-filled --output /output/four_imu/S03/kick_01
+  --include-filled --output /output/four_imu_preview
 ```
 
 `preview`의 시각 단위는 촬영 시작 기준 초다. GIF에서 실측·정렬·복원·미복원을 색으로 확인한다. `export-windows`는 기존 4-IMU 자세 학습용 1초 NPZ를 내보낸다. 기본은 원래 모캡만 사용하고, `--include-filled`를 준 경우 복원 라벨을 허용한다. 복원 모델 자체를 학습할 때는 위의 연속 NPZ를 사용한다.
