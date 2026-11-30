@@ -37,6 +37,32 @@ def trial(bag='one', n=15, yaw=0.):
     return data
 
 
+def test_model_grid_bridges_at_most_100ms_without_changing_repair_masks():
+    data = trial()
+    rows = [0, 5, 10]
+    times = data['time_ns'][rows].copy()
+    times[-1] += 1  # Second interval exceeds the limit by 1 ns.
+    for j in range(9):
+        data[f'raw_imu_time_{j}'] = times
+        for raw, key in [('acc', 'acc_sensor'), ('gyro', 'gyro'), ('quat', 'imu_quat')]:
+            data[f'raw_imu_{raw}_{j}'] = data[key][rows, j]
+    for j in range(len(SEGMENTS)):
+        data[f'raw_time_{j}'] = times
+        data[f'raw_pos_{j}'] = data['mocap_pos'][rows, j]
+        data[f'raw_quat_{j}'] = data['mocap_quat'][rows, j]
+    data['pos_source'][1:5] = MISSING
+    data['acc_valid'][1:5] = False
+    expected = np.arange(len(data['time_ns'])) <= 5
+    for mode in ('none', 'no_yaw'):
+        np.testing.assert_array_equal(features(data, mode)[1], expected)
+    targets, good = labels(data, list(SEGMENTS))
+    np.testing.assert_array_equal(good, expected)
+    np.testing.assert_array_equal(targets['rot_ok'].all(axis=1), expected)
+    np.testing.assert_array_equal(targets['trunk_ok'].all(axis=1), expected)
+    assert (data['pos_source'][1:5] == MISSING).all()
+    assert not data['acc_valid'][1:5].any()
+
+
 def test_features_use_only_selected_channels_and_mounts():
     data = trial()
     base = Rotation.from_euler('zyx', [.3, .1, .2])

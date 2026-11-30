@@ -4,6 +4,8 @@ import numpy as np
 
 from .schema import MISSING, OBSERVED, ALIGNED, trunk_targets
 
+MODEL_MAX_GAP_NS = 100_000_000
+
 
 def packet_period(times):
     """Estimate a normal period from the dominant cluster of positive intervals."""
@@ -63,7 +65,7 @@ def motion_flags(times, values, period, quaternion=False):
     return flags
 
 
-def align_stream(times, values, grid, period, quaternion=False):
+def align_stream(times, values, grid, period=None, quaternion=False, *, max_gap_ns=None):
     """Vectorized exact matches and adjacent-packet interpolation. No extrapolation."""
     result = np.full((len(grid), values.shape[1]), np.nan)
     source = np.full(len(grid), MISSING, dtype=np.uint8)
@@ -78,10 +80,12 @@ def align_stream(times, values, grid, period, quaternion=False):
     exact = (times[right] == grid) & good[right]
     source[exact] = OBSERVED
     result[exact] = values[right[exact]]
-    if period is None:
-        return result, source
+    if max_gap_ns is None:
+        if period is None:
+            return result, source
+        max_gap_ns = 1.5 * period
     span = times[right] - times[left]
-    between = ((times[left] < grid) & (grid < times[right]) & (span <= 1.5 * period)
+    between = ((times[left] < grid) & (grid < times[right]) & (span <= max_gap_ns)
                & good[left] & good[right])
     if not between.any():
         return result, source
@@ -102,17 +106,25 @@ def align_stream(times, values, grid, period, quaternion=False):
     return result, source
 
 
-def regrid_mocap(data):
-    """Regenerate labels from current raw component arrays after a trial is masked."""
+def aligned_mocap(data, *, max_gap_ns=None):
+    """Build a fresh mocap grid from raw packets without changing the source trial."""
     grid = data['time_ns']
+    result = {'time_ns': grid, 'segment_names': data['segment_names']}
+    count = len(result['segment_names'])
     for output, raw, flag, width in [('mocap_pos', 'raw_pos', 'pos_source', 3),
                                      ('mocap_quat', 'raw_quat', 'rot_source', 4)]:
-        values = np.full((len(grid), len(data['segment_names']), width), np.nan, np.float32)
+        values = np.full((len(grid), count, width), np.nan, np.float32)
         sources = np.full(values.shape[:2], MISSING, dtype=np.uint8)
-        for j in range(len(data['segment_names'])):
+        for j in range(count):
             times = data[f'raw_time_{j}']
-            period, _ = packet_period(times)
+            period = packet_period(times)[0] if max_gap_ns is None else None
             values[:, j], sources[:, j] = align_stream(
-                times, data[f'{raw}_{j}'], grid, period, quaternion=width == 4)
-        data[output], data[flag] = values, sources
-    data['trunk_motion'], data['trunk_motion_valid'] = trunk_targets(data)
+                times, data[f'{raw}_{j}'], grid, period, quaternion=width == 4, max_gap_ns=max_gap_ns)
+        result[output], result[flag] = values, sources
+    result['trunk_motion'], result['trunk_motion_valid'] = trunk_targets(result)
+    return result
+
+
+def regrid_mocap(data):
+    """Refresh the observation masks used to detect and repair gaps."""
+    data.update(aligned_mocap(data))

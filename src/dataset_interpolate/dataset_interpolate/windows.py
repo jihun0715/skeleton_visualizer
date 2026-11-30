@@ -3,7 +3,8 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .schema import ALIGNED, OBSERVED, SCHEMA, heading_matrix, metadata
+from .alignment import MODEL_MAX_GAP_NS, align_stream, aligned_mocap
+from .schema import ALIGNED, MISSING, OBSERVED, SCHEMA, heading_matrix, metadata
 
 
 ACC_DIVISOR = 30.0
@@ -31,10 +32,21 @@ def contract(data):
     return {'imu_names': names, 'imu_topics': topics, 'segment_names': segments, 'sample_rate_hz': rate}
 
 
-def _vectors(data, key, mask_key, count, width):
+def _vectors(data, key, mask_key, raw_channel, width):
+    grid = data['time_ns']
+    shape = (len(grid), 9)
+    if 'raw_imu_time_0' in data:
+        values = np.empty((*shape, width), dtype=np.float64)
+        valid = np.empty(shape, dtype=bool)
+        for j in range(9):
+            values[:, j], source = align_stream(
+                data[f'raw_imu_time_{j}'], data[f'raw_imu_{raw_channel}_{j}'], grid,
+                quaternion=raw_channel == 'quat', max_gap_ns=MODEL_MAX_GAP_NS)
+            valid[:, j] = source != MISSING
+        return values, valid
+    # Input-only callers may supply already aligned tensors instead of raw packets.
     values = np.asarray(data[key], dtype=np.float64)
     valid = np.asarray(data[mask_key])
-    shape = (len(data['time_ns']), count)
     if values.shape != (*shape, width) or valid.shape != shape or valid.dtype != np.bool_:
         raise ValueError(f'Invalid shape or mask for {key}')
     return values, valid & np.isfinite(values).all(axis=-1)
@@ -52,12 +64,12 @@ def features(data, mode):
     """Read only selected sensor quantities. In none mode no IMU quaternion is read."""
     if mode not in CHANNELS:
         raise ValueError("mode must be 'none' or 'no_yaw'")
-    acc, acc_ok = _vectors(data, 'acc_sensor', 'acc_valid', 9, 3)
-    gyro, gyro_ok = _vectors(data, 'gyro', 'gyro_valid', 9, 3)
+    acc, acc_ok = _vectors(data, 'acc_sensor', 'acc_valid', 'acc', 3)
+    gyro, gyro_ok = _vectors(data, 'gyro', 'gyro_valid', 'gyro', 3)
     blocks = [acc / ACC_DIVISOR, gyro]
     ok = acc_ok & gyro_ok
     if mode == 'no_yaw':
-        quat, usable = _vectors(data, 'imu_quat', 'imu_orientation_valid', 9, 4)
+        quat, usable = _vectors(data, 'imu_quat', 'imu_orientation_valid', 'quat', 4)
         usable &= np.linalg.norm(quat, axis=-1) > 1e-8
         tilt = np.full((*usable.shape, 2), np.nan)
         if usable.any():
@@ -91,6 +103,8 @@ def augmented(x, rng, mount_degrees, acc_noise, gyro_noise):
 
 
 def labels(data, segments):
+    if 'raw_time_0' in data:
+        data = aligned_mocap(data, max_gap_ns=MODEL_MAX_GAP_NS)
     world = np.asarray(data['mocap_pos'], dtype=np.float64)
     quat = np.asarray(data['mocap_quat'], dtype=np.float64)
     pos_source = np.asarray(data['pos_source'])
