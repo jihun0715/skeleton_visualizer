@@ -1,8 +1,11 @@
 """Command line interface for the standalone offline pipeline."""
 import argparse
 import json
+import sqlite3
+import struct
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
@@ -91,7 +94,9 @@ def parser():
 
 
 def convert(args):
-    from .bagio import convert_bag
+    from rosbags.rosbag2 import ReaderError
+    from rosbags.serde import SerdeError
+    from .bagio import convert_bag, validate_conversion_options
     protect_sources(args.output, [args.bags])
     bags = find_bags(args.bags)
     if args.only:
@@ -103,12 +108,30 @@ def convert(args):
     mapping = {}
     if args.sensors:
         mapping = json.loads(args.sensors.read_text(encoding="utf-8"))
-        if not isinstance(mapping, dict) or set(mapping) != {"imu_topics","imu_names"}:
+        if (not isinstance(mapping, dict) or set(mapping) != {"imu_topics","imu_names"}
+                or not all(isinstance(value, list) for value in mapping.values())):
             raise ValueError("The sensor map needs exactly imu_topics and imu_names")
+    validate_conversion_options(args.rate, args.position_unit, **mapping)
+    args.output.mkdir(parents=True, exist_ok=True)
+    failures = {}
     for path, relative in bags:
         target = under_root(args.output, relative)
+        if target.exists():
+            reason = f"Output already exists: {target}"
+        else:
+            try:
+                data = convert_bag(path, group=args.group, rate=args.rate,
+                                   position_unit=args.position_unit, **mapping)
+            except (ValueError, ReaderError, SerdeError, FileNotFoundError, PermissionError,
+                    EOFError, sqlite3.DatabaseError, struct.error) as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+            else:
+                reason = None
+        if reason is not None:
+            failures[relative.as_posix()] = reason
+            print(f"Skipping {relative}: {reason}", file=sys.stderr, flush=True)
+            continue
         with new_directory(target) as stage:
-            data = convert_bag(path, group=args.group, rate=args.rate, position_unit=args.position_unit, **mapping)
             meta = metadata(data)
             meta["relative_bag"] = relative.as_posix()
             if args.subject_id:
@@ -117,6 +140,18 @@ def convert(args):
             save_trial(stage/"trial.npz", data)
             write_json(stage/"inventory.json", meta)
         print(f"{target/'trial.npz'} ({len(data['time_ns'])} frames, {meta['group']})", flush=True)
+        del data
+
+    converted = len(bags) - len(failures)
+    summary = f"Converted {converted}/{len(bags)} bags; {len(failures)} skipped."
+    if failures:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output,
+                               prefix="conversion-failures-", suffix=".json", delete=False) as report:
+            json.dump(dict(converted=converted, skipped=len(failures), failures=failures),
+                      report, indent=2, ensure_ascii=False)
+            report.write("\n")
+        raise ValueError(f"{summary} Details: {report.name}")
+    print(summary)
 
 
 def train(args):

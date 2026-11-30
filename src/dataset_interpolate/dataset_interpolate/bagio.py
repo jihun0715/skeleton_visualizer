@@ -120,18 +120,25 @@ def _raw_stream(records, imu=False):
     return arrays, diagnostics
 
 
+def validate_conversion_options(rate, position_unit, imu_topics=None, imu_names=None):
+    if position_unit not in UNIT_SCALE or not np.isfinite(rate) or not 0 < rate <= 10000:
+        raise ValueError('Select units mm/cm/m and a sample rate in (0, 10000] Hz')
+    if any(x is not None and not isinstance(x, (list, tuple)) for x in (imu_topics, imu_names)):
+        raise ValueError('IMU topics and names must be ordered lists')
+    topics = list(IMU_TOPICS if imu_topics is None else imu_topics)
+    names = list(IMU_NAMES if imu_names is None and topics == list(IMU_TOPICS)
+                 else topics if imu_names is None else imu_names)
+    if (len(topics) != 9 or not all(isinstance(x,str) and x.startswith('/') for x in topics) or len(set(topics)) != 9
+            or len(names) != 9 or not all(isinstance(x,str) and x for x in names) or len(set(names)) != 9):
+        raise ValueError('Provide nine distinct absolute IMU topics and nine distinct sensor names')
+    return topics, names
+
+
 def convert_bag(bag: Path, *, group=None, rate=50.0, position_unit='mm', imu_topics=None, imu_names=None):
     """Build a full-take grid; missing sensors and absent segments remain masked."""
     from rosbags.rosbag2 import Reader
     path = Path(bag).resolve()
-    if position_unit not in UNIT_SCALE or not np.isfinite(rate) or not 0 < rate <= 10000:
-        raise ValueError('Select units mm/cm/m and a sample rate in (0, 10000] Hz')
-    topics = list(IMU_TOPICS if imu_topics is None else imu_topics)
-    names = list(IMU_NAMES if imu_names is None and topics == list(IMU_TOPICS)
-                 else topics if imu_names is None else imu_names)
-    if (len(topics) != 9 or len(set(topics)) != 9 or not all(isinstance(x,str) and x.startswith('/') for x in topics)
-            or len(names) != 9 or len(set(names)) != 9 or not all(isinstance(x,str) and x for x in names)):
-        raise ValueError('Provide nine distinct absolute IMU topics and nine distinct sensor names')
+    topics, names = validate_conversion_options(rate, position_unit, imu_topics, imu_names)
     store = _store()
     with Reader(path) as reader:
         if not reader.message_count:
@@ -162,8 +169,13 @@ def convert_bag(bag: Path, *, group=None, rate=50.0, position_unit='mm', imu_top
             records[c.topic].append(head + values)
         if any(counts[c.id] != c.msgcount for c in reader.connections):
             raise ValueError(f'Read message count disagrees with bag metadata: {path}')
-    if not any(records[t] for t in topics):
-        raise ValueError(f'No IMU messages on the selected topics: {topics}')
+        if not any(records[t] for t in topics):
+            imu_counts = Counter()
+            for c in reader.connections:
+                if c.msgtype == IMU_TYPE:
+                    imu_counts[c.topic] += counts[c.id]
+            raise ValueError(f'No IMU messages on the selected topics: {topics}. '
+                             f'IMU topics in bag (message counts): {dict(sorted(imu_counts.items()))}')
     grid = start + np.rint(np.arange(int((end - start) * rate / 1e9) + 1) * (1e9 / rate)).astype(np.int64)
     grid = grid[grid <= end]
     data = {'time_ns': grid, 'sample_rate_hz': np.array(rate), 'imu_names': np.asarray(names),

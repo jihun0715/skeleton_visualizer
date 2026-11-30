@@ -11,7 +11,7 @@ from dataset_interpolate.cli import main
 from dataset_interpolate.schema import FILLED, SEGMENTS, read_trial
 
 
-def make_recording(directory, *, gaps, offset):
+def make_recording(directory, *, gaps, offset, imu_count=9):
     directory.parent.mkdir(parents=True, exist_ok=True)
     store = get_typestore(Stores.ROS2_HUMBLE)
     types = store.types
@@ -20,7 +20,8 @@ def make_recording(directory, *, gaps, offset):
     vec = types["geometry_msgs/msg/Vector3"](1., 0., .2)
     zero = types["geometry_msgs/msg/Vector3"](0., 0., 0.)
     with Writer(directory, version=8) as writer:
-        imu = [writer.add_connection(f"/ebimu/imu_{i}/data", IMU_TYPE, typestore=store) for i in range(9)]
+        imu = [writer.add_connection(f"/ebimu/imu_{i}/data", IMU_TYPE, typestore=store)
+               for i in range(imu_count)]
         mocap = {n:writer.add_connection(f"/Body0_dynamic_{n}/pose", POSE_TYPE, typestore=store)
                  for n in SEGMENTS}
         for i in range(78):
@@ -39,6 +40,22 @@ def make_recording(directory, *, gaps, offset):
                 position = types["geometry_msgs/msg/Point"](i*3.+j, side, j*40.+10*np.sin(i/3.+j))
                 pose = types["geometry_msgs/msg/Pose"](position, quat)
                 writer.write(mocap[name], ns, store.serialize_cdr(types[POSE_TYPE](header,pose), POSE_TYPE))
+
+
+def test_convert_continues_after_bag_without_imu(tmp_path):
+    raw, output = tmp_path / "raw", tmp_path / "continuous"
+    make_recording(raw / "a_mocap_only", gaps=False, offset=0, imu_count=0)
+    make_recording(raw / "b_eight_imus", gaps=False, offset=0, imu_count=8)
+    make_recording(raw / "c_nine_imus", gaps=False, offset=0)
+
+    assert main(["convert", str(raw), str(output)]) == 1
+    report_path, = output.glob("conversion-failures-*.json")
+    report = json.loads(report_path.read_text())
+    assert report["converted"] == 2 and report["skipped"] == 1
+    assert "No IMU messages" in report["failures"]["a_mocap_only"]
+    assert not (output / "a_mocap_only").exists()
+    for name in ("b_eight_imus", "c_nine_imus"):
+        assert (output / name / "trial.npz").is_file()
 
 
 def test_independent_cli_stages_and_outputs(tmp_path):
