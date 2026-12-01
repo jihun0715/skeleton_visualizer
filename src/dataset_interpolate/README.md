@@ -54,7 +54,9 @@ python -m dataset_interpolate restore /output/continuous \
   --output /output/repaired_npz --bag-output /output/repaired_bags --device cuda
 ```
 
-3단계는 모델 가중치를 고정한 채 방법별 복원율과 오차를 `/output/validation/evaluation.json`에 기록한다. 독립 시험 점수가 필요하면 선택한 조건을 고정하고 `/output/continuous/test_set`에서 `evaluate`를 `--split test`로 실행한다. 정상 윈도우에서 **모델 자체의 자세 오차**를 보려면 `python -m dataset_interpolate test --device cuda`를 사용한다.
+3단계는 패턴에서 가릴 부위만 보고 평가 구간을 고른다. `foot`이면 왼발만, `all`이면 15개 부위 각각이 조건을 만족해야 한다. 각 대상 부위에 양끝을 지지하는 원본 패킷과 구간 안에서 가릴 실측 패킷이 적어도 하나 있어야 한다. 양끝을 포함한 원본 패킷 모두의 위치와 회전이 유효하고, 인접 패킷 간격이 **100 ms 이하**여야 한다. 위치·회전 복원 오차는 가려 둔 실측 패킷의 원래 시각과 값으로 계산한다.
+
+방법별 복원율과 오차는 `/output/validation/evaluation.json`에 기록한다. 기존 `best.pt`로 다시 평가할 때는 3단계만 실행한다. 이전 결과가 있으면 `--output /output/validation_100ms`처럼 새 경로를 지정한다. 독립 시험 점수가 필요하면 선택한 조건을 고정하고 `/output/continuous/test_set`에서 `evaluate`를 `--split test`로 실행한다. 정상 윈도우에서 **모델 자체의 자세 오차**를 보려면 `python -m dataset_interpolate test --device cuda`를 사용한다.
 
 4단계에서는 `/output/continuous` 아래의 모든 `trial.npz`를 읽으므로 학습·검증 촬영도 복원 결과에 포함된다. `--bag-output`을 생략하면 연속 NPZ와 체크포인트만으로 복원 NPZ를 만든다. 반면 `evaluate`는 검증용 촬영이 학습 bag과 겹치거나 시험용 촬영이 학습·검증 bag과 겹치면 오류를 낸다. 양쪽에 피험자 ID가 있으면 ID 중복도 검사한다.
 
@@ -79,7 +81,7 @@ python -m dataset_interpolate restore /output/continuous \
 2. **윈도우 채택** — 기본 50 Hz에서 연속 50프레임 모두에 9개 IMU의 선택 입력, 15개 부위의 모캡 위치, 양쪽 허벅지로 구한 방위가 유효해야 한다. `--mode none`은 센서 로컬 가속도·각속도 54열을 사용하고, `--mode no_yaw`는 roll/pitch를 포함한 72열을 사용한다. 가속도만 30으로 나눈다. `--train-stride`는 시작 프레임 간격이며 기본값은 1이다.
 3. **부분 정답** — 채택된 윈도우에서 모캡 회전이나 몸통 높이·속도가 일부 비면 **해당 프레임·부위·성분만 손실 계산에서 제외**한다. 예를 들어 왼발 회전만 비면 같은 프레임의 왼발 위치, 오른발 회전, 다른 유효한 정답은 학습에 쓰인다. 모델이 복원한 값은 9-IMU 모델의 학습 정답에서 제외한다.
 
-**100 ms는 학습용 시간 정렬 기준**이다. 실제 복원에서 메울 결측의 최대 길이는 `restore --max-gap`(초, 기본 3)으로 정한다. 기존 연속 NPZ에 저장한 원본 패킷으로 학습 시 다시 정렬하므로, 윈도우 채택 기준 변경만으로 bag을 재변환할 필요는 없다.
+학습용 시간 정렬과 보간 평가 후보 선택은 모두 원본 패킷 간격을 **100 ms까지** 허용한다. 실제 복원에서 메울 결측의 최대 길이는 `restore --max-gap`(초, 기본 3)으로 정한다. 기존 연속 NPZ에 저장한 원본 패킷으로 학습 시 다시 정렬하므로, 윈도우 채택 기준 변경만으로 bag을 재변환할 필요는 없다.
 
 아래 기본값은 배포된 [학습 설정](config/train.json) 기준이다. `train` 명령의 옵션으로 값을 바꿀 수 있다.
 

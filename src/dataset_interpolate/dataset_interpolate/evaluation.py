@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .alignment import packet_period, regrid_mocap, valid_rows
+from .alignment import MODEL_MAX_GAP_NS, regrid_mocap, valid_rows
 from .learning import checkpoint_splits, predict_trial
 from .repair import repair_trial
-from .schema import ALIGNED, FILLED, OBSERVED, metadata, read_trial
+from .schema import FILLED, metadata, read_trial
 from .storage import write_json
 
 PATTERNS = {
@@ -38,21 +38,13 @@ def assert_held_out(meta, splits, split):
             raise ValueError(f"Subject {subject} already used for {name}")
 
 
-def clean_starts(mask, steps):
-    if steps < 2 or steps + 1 > len(mask):
-        return np.empty(0, dtype=int)
-    invalid = np.r_[0, np.cumsum(~mask)]
-    return np.flatnonzero(invalid[steps + 1:] == invalid[:-(steps + 1)])
-
-
 def raw_clean_intervals(data, segments, starts, steps):
-    """Require measured targets and two real anchors on each target's own clock."""
+    """Check only the masked segments, from each left raw anchor through its right anchor."""
     grid = data["time_ns"]
     good = np.ones(len(starts), dtype=bool)
     for j in segments:
         t = data[f"raw_time_{j}"]
-        period, _ = packet_period(t)
-        if period is None:
+        if len(t) < 3:
             return starts[:0]
         lo = np.searchsorted(t, grid[starts], side="right") - 1
         hi = np.searchsorted(t, grid[starts + steps], side="left")
@@ -60,7 +52,7 @@ def raw_clean_intervals(data, segments, starts, steps):
         lo, hi = np.clip(lo, 0, len(t) - 1), np.clip(hi, 0, len(t) - 1)
         valid = valid_rows(data[f"raw_pos_{j}"]) & valid_rows(data[f"raw_quat_{j}"], quaternion=True)
         bad = np.r_[0, np.cumsum(~valid)]
-        gaps = np.r_[0, np.cumsum(np.diff(t) > 1.5 * period)]
+        gaps = np.r_[0, np.cumsum(np.diff(t) > MODEL_MAX_GAP_NS)]
         good &= (bad[hi + 1] == bad[lo]) & (gaps[hi] == gaps[lo])
     return starts[good]
 
@@ -250,6 +242,7 @@ def evaluate(paths, checkpoint, dest, *, durations, patterns, samples, seed, dev
     rng = np.random.default_rng(seed)
     splits = checkpoint_splits(checkpoint)
     report = {"split": split, "seed": seed, "durations_seconds": durations,
+              "reference_max_gap_ms": MODEL_MAX_GAP_NS / 1e6,
               "patterns": patterns, "cases": [], "skipped": [], "trajectory_case": None}
     if samples < 1 or not durations or any(not np.isfinite(d) or d <= 0 for d in durations):
         raise ValueError("Evaluation requires positive durations and samples")
@@ -268,19 +261,18 @@ def evaluate(paths, checkpoint, dest, *, durations, patterns, samples, seed, dev
         names = list(data["segment_names"])
         # predict_trial consumes only IMU and schema. Reuse precisely the same predictions across masks.
         predictions = predict_trial(data, checkpoint, device=device, batch_size=batch_size)
-        # Sample based on reference availability alone. Missing IMUs must count as deferrals.
-        clean = (np.isin(data["pos_source"], (OBSERVED, ALIGNED)).all(axis=1)
-                 & np.isin(data["rot_source"], (OBSERVED, ALIGNED)).all(axis=1))
         rate = float(data["sample_rate_hz"])
         for duration in durations:
             steps = round(duration * rate)
-            grid_starts = clean_starts(clean, steps)
+            start_count = len(data["time_ns"]) - steps if steps >= 2 else 0
+            grid_starts = np.arange(max(0, start_count))
             for pattern in patterns:
                 segments = [names.index(n) for n in (PATTERNS[pattern] or names)]
                 candidates = raw_clean_intervals(data, segments, grid_starts, steps)
                 if not len(candidates):
                     report["skipped"].append({"trial": meta["bag_id"], "pattern": pattern, "seconds": duration,
-                                              "reason": "no continuous measured interval with interior raw targets"})
+                                              "reason": "no interval with valid raw anchors, interior targets and "
+                                                        "packet gaps within reference_max_gap_ms for every selected segment"})
                     continue
                 for start in rng.choice(candidates, min(samples, len(candidates)), replace=False):
                     left, right = map(int, data["time_ns"][[start, start + steps]])

@@ -67,12 +67,42 @@ def test_raw_mask_recomputes_labels_and_scores_hidden_packet_clock():
     assert metrics["boundary_velocity_error_mps"]["mean"] == pytest.approx(1.)
     assert metrics["boundary_angular_velocity_error_degps"]["mean"] == pytest.approx(750.)
     assert metrics["by_segment"]["LFoot"]["rotation"]["decisions"] == {"filled": 1}
-    # A dropout between two sensor-grid instants must still disqualify the raw reference interval.
-    ankle_t = data[f"raw_time_{foot}"]
-    data[f"raw_time_{foot}"] = np.delete(ankle_t, 15)
-    data[f"raw_pos_{foot}"] = np.delete(data[f"raw_pos_{foot}"], 15, axis=0)
-    data[f"raw_quat_{foot}"] = np.delete(data[f"raw_quat_{foot}"], 15, axis=0)
-    assert not len(evaluation.raw_clean_intervals(data, [foot], np.array([10]), 20))
+
+
+def test_eval_requires_target_packets_and_accepts_gaps_up_to_100_ms():
+    grid = BASE + np.arange(9, dtype=np.int64) * STEP
+    # One interior measurement, bracketed by real packets. The last gap is exactly 100 ms.
+    data = dict(time_ns=grid, raw_time_0=grid[[0, 2, 7]].copy(), raw_pos_0=np.zeros((3, 3)),
+                raw_quat_0=np.tile([0., 0., 0., 1.], (3, 1)))
+    starts = np.array([0])
+    np.testing.assert_array_equal(evaluation.raw_clean_intervals(data, [0], starts, 6), starts)
+    assert not len(evaluation.raw_clean_intervals(data, [0], starts, 2))  # no interior packet
+    assert not len(evaluation.raw_clean_intervals(data, [0], starts, 8))  # no right anchor
+    data['raw_time_0'][-1] += 1
+    assert not len(evaluation.raw_clean_intervals(data, [0], starts, 6))
+
+
+def test_foot_evaluation_with_unrelated_missing_hand_and_sparse_raw_truth(tmp_path, monkeypatch):
+    data = off_grid_trial(n=12)
+    hand, foot = SEGMENTS.index("RHand"), SEGMENTS.index("LFoot")
+    data[f"raw_quat_{hand}"][:] = np.nan
+    # Remove four packets at 50 Hz. The 100 ms gap is eligible, but the missing packets
+    # contribute no position or rotation samples to the reported error.
+    for field in ("time", "pos", "quat"):
+        key = f"raw_{field}_{foot}"
+        data[key] = np.delete(data[key], np.s_[3:7], axis=0)
+    regrid_mocap(data)
+    path = tmp_path / "trial.npz"
+    save_trial(path, data)
+    monkeypatch.setattr(evaluation, "checkpoint_splits", lambda _: {"train_bag_ids": [], "val_bag_ids": []})
+    monkeypatch.setattr(evaluation, "predict_trial", lambda data, *a, **kw: predictions(data))
+    monkeypatch.setattr(evaluation, "plot_case", lambda *a: None)
+    report = evaluation.evaluate([path], None, tmp_path, durations=[.2], patterns=["foot", "all"],
+                                 samples=1, seed=1, device="cpu", batch_size=1)
+    assert [row["pattern"] for row in report["skipped"]] == ["all"]
+    case, = report["cases"]
+    assert case["pattern"] == "foot"
+    assert case["methods"]["A"]["raw_target_count"] == {"position": 6, "rotation": 6}
 
 
 def test_report_counts_deferrals_and_rejects_data_seen_during_fit(tmp_path, monkeypatch):
