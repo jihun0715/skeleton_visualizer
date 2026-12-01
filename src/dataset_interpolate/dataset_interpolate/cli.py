@@ -31,7 +31,7 @@ def parser():
                    help="Convert this source-relative bag; repeat to select several")
     from .config import config_parser
     config_parser("train", "Train the pose/trunk estimator", sub)
-    config_parser("test", "Evaluate the trained pose/trunk estimator", sub)
+    config_parser("test", "Evaluate pose estimates and interpolation against held-out recordings", sub)
     r = sub.add_parser("restore", help="Fill component gaps and optionally export new bags")
     r.add_argument("trials", type=Path, nargs="+")
     r.add_argument("--output", type=Path, required=True, help="New repaired dataset root")
@@ -47,19 +47,6 @@ def parser():
     r.add_argument("--hermite", action="store_true", help="D: also match boundary velocities when supported")
     r.add_argument("--bag-output", type=Path, help="Also export bags with source-relative directory names")
     r.add_argument("--original-root", type=Path, help="Override raw collection location when exporting")
-    e = sub.add_parser("evaluate", help="Mask clean recordings and compare A/B/C/D against measured packets")
-    e.add_argument("trials", type=Path, nargs="+")
-    e.add_argument("--output", type=Path, required=True)
-    e.add_argument("--checkpoint", type=Path, required=True)
-    e.add_argument("--split", choices=["validation","test"], default="test")
-    e.add_argument("--durations", type=float, nargs="+", default=[.1,.5,1.,2.,3.])
-    e.add_argument("--patterns", choices=["foot","leg","mixed","pelvis","all"], nargs="+",
-                   default=["foot","mixed","all"])
-    e.add_argument("--samples", type=int, default=1, help="Candidate intervals per trial/duration/pattern")
-    e.add_argument("--seed", type=int, default=42)
-    e.add_argument("--device", default="cpu")
-    e.add_argument("--batch-size", type=int, default=64)
-    e.add_argument("--hermite", action="store_true")
     b = sub.add_parser("export-bag", help="Export an existing repaired NPZ using the original bag")
     b.add_argument("repaired", type=Path)
     b.add_argument("--original-bag", type=Path, help="Override exact original bag path")
@@ -195,7 +182,7 @@ def restore(args):
 def run(args):
     if args.command == "convert":
         convert(args)
-    elif args.command in ("train", "test"):
+    elif args.command in ("train", "test", "evaluate"):
         from .config import load_cli_config
         mode = args.command
         cli = argparse.Namespace(**{k: v for k, v in vars(args).items() if k != "command"})
@@ -208,16 +195,6 @@ def run(args):
             evaluate(settings)
     elif args.command == "restore":
         restore(args)
-    elif args.command == "evaluate":
-        from .evaluation import evaluate
-        protect_sources(args.output, args.trials)
-        with new_directory(args.output) as stage:
-            report = evaluate(trial_paths(args.trials), args.checkpoint, stage, durations=args.durations,
-                              patterns=args.patterns, samples=args.samples, seed=args.seed,
-                              split=args.split, device=args.device, batch_size=args.batch_size, hermite=args.hermite)
-        print(f"{args.output/'evaluation.json'} ({len(report['cases'])} cases, {len(report['skipped'])} skipped)")
-        if not report["cases"]:
-            raise ValueError("No evaluable cases. See the saved report for coverage.")
     elif args.command == "export-bag":
         from .bagio import export_bag
         data = read_trial(args.repaired)

@@ -3,9 +3,15 @@
   "test_dir": [
     "/output/continuous/test_set"
   ],
+  "tasks": ["pose", "interpolation"],
+  "split": "test",
+  "durations": [0.1, 0.5, 1, 2, 3],
+  "patterns": ["foot", "leg", "mixed", "pelvis", "all"],
+  "samples": 1,
+  "hermite": false,
   "output": "/output/runs/test",
   "batch_size": 64,
-  "num_workers": 4,
+  "num_workers": 8,
   "device": "auto",
   "rotation_randomize": false,
   "rotation_max_degrees": 20.0,

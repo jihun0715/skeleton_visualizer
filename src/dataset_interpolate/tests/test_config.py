@@ -1,5 +1,6 @@
 """Config parsing checks runnable with only Python's standard library."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -261,6 +262,36 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown train override keys"):
             load_config(path, "train", overrides={"epoch": 50})
 
+    def test_evaluation_alias_and_test_share_config_and_cli_precedence(self):
+        parser = argparse.ArgumentParser()
+        config_parser("test", "Test CLI", parser.add_subparsers(dest="command", required=True))
+
+        def settings(*arguments):
+            cli = parser.parse_args(arguments)
+            mode = vars(cli).pop("command")
+            return load_cli_config(cli, mode)
+
+        path = self.write({"checkpoint": "best.pt", "test_dir": ["val"], "tasks": ["pose"],
+                           "patterns": ["leg"], "durations": [0.2], "split": "validation",
+                           "samples": 3, "num_workers": 2, "hermite": True})
+        for name in ("test", "evaluate"):
+            with self.subTest(name=name):
+                args = settings(name, "--config", str(path))
+                self.assertEqual(args.tasks, ["pose"])
+                self.assertEqual(args.test_dir, [self.directory / "val"])
+                self.assertEqual((args.split, args.samples, args.num_workers), ("validation", 3, 2))
+                args = settings(name, "other", "--config", str(path),
+                                "--tasks", "interpolation", "--patterns", "foot", "--durations", "1", "2",
+                                "--samples", "1", "--workers", "0", "--no-hermite")
+                self.assertEqual(args.test_dir, [(Path.cwd() / "other").resolve()])
+                self.assertEqual(args.tasks, ["interpolation"])
+                self.assertEqual((args.patterns, args.durations), (["foot"], [1., 2.]))
+                self.assertEqual((args.samples, args.num_workers, args.hermite), (1, 0, False))
+        self.assertEqual(settings("test").tasks, ["pose", "interpolation"])
+        self.assertEqual(settings("evaluate").tasks, ["interpolation"])
+        with self.assertRaisesRegex(ValueError, "positional"):
+            settings("evaluate", "a", "--test-dir", "b")
+
     def test_resume_accepts_run_options_and_rejects_silently_ignored_changes(self):
         path = self.write({"train_dir": ["train"], "resume": "last.pt", "learning_rate": .01})
         checkpoint = {"model_config": {"hidden_size": 128, "dropout": .1},
@@ -285,6 +316,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(train.output, Path("/output/runs/pose_trunk"))
         self.assertEqual(test.checkpoint, train.output / "best.pt")
         self.assertEqual(test.output, Path("/output/runs/test"))
+        self.assertEqual(test.tasks, ["pose", "interpolation"])
+        self.assertEqual(test.patterns, ["foot", "leg", "mixed", "pelvis", "all"])
+        self.assertEqual(test.durations, [.1, .5, 1, 2, 3])
         self.assertIsNone(train.resume)
         self.assertTrue(train.rotation_randomize)
         self.assertFalse(test.rotation_randomize)

@@ -69,7 +69,7 @@ def test_independent_cli_stages_and_outputs(tmp_path):
     run, output, bags = tmp_path/"run", tmp_path/"recovered", tmp_path/"recovered-bags"
     checkpoint = str(run/"best.pt")
     assert main(["train", "--train", str(converted/a), "--output", str(run),
-                 "--val", "--num-workers", "0", "--device", "cpu", "--epochs","1","--embedding-size","8","--hidden-size","8","--num-layers","1",
+                 "--val", str(converted/b), "--num-workers", "0", "--device", "cpu", "--epochs","1","--embedding-size","8","--hidden-size","8","--num-layers","1",
                  "--train-stride","3","--batch-size","16"]) == 0
     assert json.loads((run/"training.json").read_text())["train_windows"] > 0
     assert main(["restore", str(converted/b), "--output", str(output), "--checkpoint", checkpoint,
@@ -89,16 +89,31 @@ def test_independent_cli_stages_and_outputs(tmp_path):
     other_bags = tmp_path/"exported"
     assert main(["export-bag", str(output/b/"repaired.npz"), "--output", str(other_bags)]) == 0
     np.testing.assert_equal(read_repaired_bag(other_bags/b), streams)
-    result = tmp_path/"evaluation"
-    assert main(["evaluate", str(converted/b), "--output", str(result), "--checkpoint", checkpoint,
-                 "--durations","1","--patterns","foot","all"]) == 0
-    cases = json.loads((result/"evaluation.json").read_text())["cases"]
+    result = tmp_path / "validation"
+    config = tmp_path / "test.json"
+    config.write_text(json.dumps({"test_dir": [str(converted/b)], "checkpoint": checkpoint,
+                                  "output": str(result), "num_workers": 0, "device": "cpu",
+                                  "split": "validation", "durations": [1], "patterns": ["foot", "all"]}))
+    assert main(["test", "--config", str(config)]) == 0
+    pose_metrics = json.loads((result / "metrics.json").read_text())
+    assert pose_metrics["split"] == "validation" and pose_metrics["windows"] > 0
+    report = json.loads((result / "evaluation.json").read_text())
+    cases = report["cases"]
     assert len(cases)==2 and set(cases[0]["methods"]) == set("ABCD")
     assert cases[0]["methods"]["D"]["position_coverage"] == 1.
     assert (result/"trajectory.png").stat().st_size > 1000
-    assert main(["evaluate", str(converted/a), "--output", str(tmp_path/"leaked"),
-                 "--checkpoint", checkpoint]) == 1
-    assert not (tmp_path/"leaked").exists()
+    parallel = tmp_path / "parallel"
+    assert main(["evaluate", str(converted/b), "--output", str(parallel), "--checkpoint", checkpoint,
+                 "--split", "validation", "--durations", "1", "--patterns", "foot", "all",
+                 "--workers", "2", "--device", "cpu"]) == 0
+    assert json.loads((parallel / "evaluation.json").read_text()) == report
+    assert not (parallel / "metrics.json").exists()
+
+    for directory, split in ((converted/a, "validation"), (converted/b, "test")):
+        leaked = tmp_path / f"leaked-{split}"
+        assert main(["test", "--config", str(config), "--test-dir", str(directory),
+                     "--output", str(leaked), "--split", split]) == 1
+        assert not leaked.exists()
     windows = tmp_path / "four_imu" / b
     assert main(["export-windows", str(output/b/"repaired.npz"), "--output", str(windows),
                  "--include-filled", "--stride", "5"]) == 0

@@ -1,24 +1,35 @@
 """Held-out raw-packet masking, world-space method comparisons and trajectory plots."""
 from collections import Counter
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager
+import errno
+import multiprocessing as mp
+from multiprocessing.shared_memory import SharedMemory
+import os
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+from tqdm.auto import tqdm
 
 from .alignment import MODEL_MAX_GAP_NS, regrid_mocap, valid_rows
-from .learning import checkpoint_splits, predict_trial
+from .config import TEST_PATTERNS as PATTERNS
 from .repair import repair_trial
 from .schema import FILLED, metadata, read_trial
 from .storage import write_json
 
-PATTERNS = {
-    "foot": ("LFoot",),
-    "leg": ("LThigh", "LShank", "LFoot"),
-    "mixed": ("LFoot", "RForearm"),
-    "pelvis": ("Pelvis", "LThigh", "LFoot"),
-    "all": None,
-}
+
+# Keep spawned repair workers CPU-only. Torch and the checkpoint belong to the parent.
+def load_evaluation_checkpoint(path):
+    from .learning import load_evaluation_checkpoint as load
+    return load(path)
+
+
+def predict_trial(*args, **kwargs):
+    from .learning import predict_trial as predict
+    return predict(*args, **kwargs)
+
 PARENTS = {"Trunk": "Pelvis", "HeadNeck": "Trunk",
            "LUpperArm": "Trunk", "LForearm": "LUpperArm", "LHand": "LForearm",
            "RUpperArm": "Trunk", "RForearm": "RUpperArm", "RHand": "RForearm",
@@ -216,11 +227,15 @@ def score(data, restored, predictions, segments, left, right, *, events=(), pool
     return metrics
 
 
+def _plot_span(times, left, right):
+    return slice(times.searchsorted(left - 100_000_000), times.searchsorted(right + 100_000_000, side="right"))
+
+
 def plot_case(path, data, j, left, right, curves):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     t = data[f"raw_time_{j}"]
-    near = (t >= left-100_000_000) & (t <= right+100_000_000)
+    near = _plot_span(t, left, right)
     x = (t[near]-left) * 1e-9
     fig = Figure(figsize=(8, 6), layout="constrained")
     FigureCanvasAgg(fig)
@@ -228,7 +243,7 @@ def plot_case(path, data, j, left, right, curves):
     for axis, ax in enumerate(axes):
         ax.plot(x, data[f"raw_pos_{j}"][near, axis], color="black", label="observed ground truth")
         for method, values in curves.items():
-            ax.plot(x, values[near, axis], "--", label=method)
+            ax.plot(x, values[:, axis], "--", label=method)
         ax.axvspan(0, (right-left)*1e-9, color="gray", alpha=.12)
         ax.set_ylabel("XYZ"[axis] + " [m]")
     axes[0].legend(ncol=3, fontsize=8)
@@ -237,10 +252,126 @@ def plot_case(path, data, j, left, right, curves):
     fig.savefig(path, dpi=125)
 
 
+@contextmanager
+def _shared_trial(data, predictions):
+    """Pack the arrays used by repair/score once per trial; no raw IMU streams or model."""
+    keys = ["time_ns", "segment_names", "acc_valid", "gyro_valid", "mocap_pos", "mocap_quat",
+            "pos_source", "rot_source", "trunk_motion", "trunk_motion_valid"]
+    for j in range(len(data["segment_names"])):
+        keys.extend(f"raw_{field}_{j}" for field in ("time", "pos", "quat"))
+    arrays = ({key: data[key] for key in keys}, predictions)
+    layouts = [{}, {}]
+    size = 0
+    for layout, group in zip(layouts, arrays):
+        for key, value in group.items():
+            size = (size + 7) // 8 * 8
+            layout[key] = (value.shape, value.dtype, size)
+            size += value.nbytes
+
+    # On Linux shm_open/ftruncate can succeed even when /dev/shm has insufficient
+    # space. Reserve the pages before copying so a full Docker tmpfs cannot SIGBUS.
+    with ExitStack() as cleanup:
+        try:
+            shared = SharedMemory(create=True, size=size)
+            cleanup.callback(shared.unlink)
+            cleanup.callback(shared.close)
+            if os.path.isdir("/dev/shm") and hasattr(os, "posix_fallocate"):
+                with open(Path("/dev/shm") / shared.name, "r+b") as file:
+                    os.posix_fallocate(file.fileno(), 0, size)
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.ENOMEM):
+                raise
+            tqdm.write("Insufficient shared memory; evaluating this trial with one worker.")
+            yield None
+            return
+        for layout, group in zip(layouts, arrays):
+            for key, (shape, dtype, offset) in layout.items():
+                np.ndarray(shape, dtype, buffer=shared.buf, offset=offset)[...] = group[key]
+        yield shared.name, layouts
+
+
+def _run_shared_case(descriptor, job):
+    name, layouts = descriptor
+    shared = SharedMemory(name=name)
+    try:
+        groups = []
+        for layout in layouts:
+            group = {}
+            for key, (shape, dtype, offset) in layout.items():
+                value = np.ndarray(shape, dtype, buffer=shared.buf, offset=offset)
+                value.setflags(write=False)
+                group[key] = value
+            groups.append(group)
+        return _score_case(*groups, *job)
+    finally:
+        shared.close()
+
+
+def _score_case(data, predictions, case, segments, hermite, want_plot):
+    pattern, duration = case["pattern"], case["seconds"]
+    left, right = case["start_ns"], case["end_ns"]
+    masked = mask_observations(data, segments, left, right)
+    pooled = defaultdict(list)
+    curves = {}
+    labels = ["A", "B", "C", "D"]
+    if pattern == "all":
+        labels.append("D-linear-root")
+    grid = data["time_ns"]
+    max_gap_seconds = (int(grid[-1]) - int(grid[0])) * 1e-9 + 1.
+    for label in labels:
+        restored, events = repair_trial(masked, predictions, method=label[0],
+                                       hermite=hermite and label.startswith("D"),
+                                       use_trunk=label != "D-linear-root", max_gap_seconds=max_gap_seconds)
+        case["methods"][label] = score(data, restored, predictions, segments, left, right,
+                                       events=events, pooled=pooled, group=(pattern, duration, label))
+        if want_plot:
+            j = segments[0]
+            span = _plot_span(data[f"raw_time_{j}"], left, right)
+            curves[label] = restored[f"raw_filled_pos_{j}"][span].copy()
+        del restored, events
+    return case, pooled, curves
+
+
+def _trial_jobs(data, meta, durations, patterns, samples, rng, hermite, report):
+    grid = data["time_ns"]
+    names = list(data["segment_names"])
+    rate = float(data["sample_rate_hz"])
+    selected_plot = report["trajectory_case"]
+    jobs = []
+    for duration in durations:
+        steps = round(duration * rate)
+        start_count = len(grid) - steps if steps >= 2 else 0
+        grid_starts = np.arange(max(0, start_count))
+        for pattern in patterns:
+            segments = [names.index(n) for n in (PATTERNS[pattern] or names)]
+            candidates = raw_clean_intervals(data, segments, grid_starts, steps)
+            if not len(candidates):
+                report["skipped"].append({"trial": meta["bag_id"], "pattern": pattern, "seconds": duration,
+                                          "reason": "no interval with valid raw anchors, interior targets and "
+                                                    "packet gaps within reference_max_gap_ms for every selected segment"})
+                continue
+            for start in rng.choice(candidates, min(samples, len(candidates)), replace=False):
+                left, right = map(int, grid[[start, start + steps]])
+                case = {"trial": meta["bag_id"], "relative_bag": meta.get("relative_bag"),
+                        "pattern": pattern, "seconds": duration, "start_ns": left, "end_ns": right, "methods": {}}
+                prefer = pattern == "foot" and abs(duration - 1.) < 1e-8
+                want_plot = selected_plot is None or (prefer and not (
+                    selected_plot["pattern"] == "foot" and abs(selected_plot["seconds"] - 1.) < 1e-8))
+                if want_plot:
+                    selected_plot = case
+                jobs.append((case, segments, hermite, want_plot))
+    return jobs
+
+
 def evaluate(paths, checkpoint, dest, *, durations, patterns, samples, seed, device,
-             batch_size, split="test", hermite=False):
+             batch_size, split="test", hermite=False, num_workers=8, prepared=None, splits=None):
     rng = np.random.default_rng(seed)
-    splits = checkpoint_splits(checkpoint)
+    if type(num_workers) is not int or num_workers < 0:
+        raise ValueError("num_workers must be a nonnegative integer")
+    if prepared is None:
+        prepared, splits = load_evaluation_checkpoint(checkpoint)
+    elif splits is None:
+        raise ValueError("Expected a split manifest with the prepared checkpoint")
     report = {"split": split, "seed": seed, "durations_seconds": durations,
               "reference_max_gap_ms": MODEL_MAX_GAP_NS / 1e6,
               "patterns": patterns, "cases": [], "skipped": [], "trajectory_case": None}
@@ -250,51 +381,61 @@ def evaluate(paths, checkpoint, dest, *, durations, patterns, samples, seed, dev
         raise ValueError(f"Choose evaluation patterns from {list(PATTERNS)}")
     pooled = defaultdict(list)
     seen_bags = set()
-    plotted_foot_second = False
-    for path in paths:
-        data = read_trial(path)
-        meta = metadata(data)
-        assert_held_out(meta, splits, split)
-        if meta["bag_id"] in seen_bags:
-            raise ValueError(f"Duplicate original evaluation bag: {meta['bag_id']}")
-        seen_bags.add(meta["bag_id"])
-        names = list(data["segment_names"])
-        # predict_trial consumes only IMU and schema. Reuse precisely the same predictions across masks.
-        predictions = predict_trial(data, checkpoint, device=device, batch_size=batch_size)
-        rate = float(data["sample_rate_hz"])
-        for duration in durations:
-            steps = round(duration * rate)
-            start_count = len(data["time_ns"]) - steps if steps >= 2 else 0
-            grid_starts = np.arange(max(0, start_count))
-            for pattern in patterns:
-                segments = [names.index(n) for n in (PATTERNS[pattern] or names)]
-                candidates = raw_clean_intervals(data, segments, grid_starts, steps)
-                if not len(candidates):
-                    report["skipped"].append({"trial": meta["bag_id"], "pattern": pattern, "seconds": duration,
-                                              "reason": "no interval with valid raw anchors, interior targets and "
-                                                        "packet gaps within reference_max_gap_ms for every selected segment"})
-                    continue
-                for start in rng.choice(candidates, min(samples, len(candidates)), replace=False):
-                    left, right = map(int, data["time_ns"][[start, start + steps]])
-                    masked = mask_observations(data, segments, left, right)
-                    case = {"trial": meta["bag_id"], "relative_bag": meta.get("relative_bag"),
-                            "pattern": pattern, "seconds": duration, "start_ns": left,
-                            "end_ns": right, "methods": {}}
-                    curves = {}
-                    for label in (["A", "B", "C", "D"] + (["D-linear-root"] if pattern == "all" else [])):
-                        options = {"method": label[0], "hermite": hermite and label.startswith("D"),
-                                   "use_trunk": label != "D-linear-root",
-                                   "max_gap_seconds": (int(data["time_ns"][-1])-int(data["time_ns"][0]))*1e-9 + 1.}
-                        restored, events = repair_trial(masked, predictions, **options)
-                        case["methods"][label] = score(data, restored, predictions, segments, left, right,
-                                                       events=events, pooled=pooled, group=(pattern, duration, label))
-                        curves[label] = restored[f"raw_filled_pos_{segments[0]}"]
-                    prefer = pattern == "foot" and abs(duration - 1.) < 1e-8
-                    if not report["cases"] or (prefer and not plotted_foot_second):
-                        plot_case(Path(dest) / "trajectory.png", data, segments[0], left, right, curves)
-                        report["trajectory_case"] = {key: case[key] for key in ("trial", "pattern", "seconds", "start_ns")}
-                        plotted_foot_second = prefer
-                    report["cases"].append(case)
+    with ExitStack() as run:
+        bags = run.enter_context(tqdm(paths, desc="Evaluating recordings", unit="bag", dynamic_ncols=True))
+        pool = None
+        for path in bags:
+            bags.set_postfix_str(f"loading {Path(path).parent.name}")
+            data = read_trial(path)
+            meta = metadata(data)
+            assert_held_out(meta, splits, split)
+            if meta["bag_id"] in seen_bags:
+                raise ValueError(f"Duplicate original evaluation bag: {meta['bag_id']}")
+            seen_bags.add(meta["bag_id"])
+            bag_name = meta.get("relative_bag") or meta["bag_id"]
+            bags.set_postfix_str(f"selecting masks: {bag_name}")
+            jobs = _trial_jobs(data, meta, durations, patterns, samples, rng, hermite, report)
+            if not jobs:
+                continue
+            # All masks use the same IMU-only prediction, computed once in the parent.
+            bags.set_postfix_str(f"inference: {bag_name}")
+            predictions = predict_trial(data, checkpoint, device=device, batch_size=batch_size,
+                                        prepared=prepared, progress=True)
+            with ExitStack() as trial:
+                shared = None
+                if num_workers > 1 and len(jobs) > 1:
+                    shared = trial.enter_context(_shared_trial(data, predictions))
+                workers = min(len(jobs), num_workers) if shared is not None else 1
+                bags.set_postfix_str(f"{bag_name}, {workers} CPU worker(s)")
+                bar = trial.enter_context(tqdm(total=len(jobs), desc="Scoring masks", unit="case",
+                                              dynamic_ncols=True, leave=False))
+                if shared is None:
+                    results = []
+                    for job in jobs:
+                        results.append(_score_case(data, predictions, *job))
+                        bar.update()
+                else:
+                    if pool is None:
+                        pool = run.enter_context(ProcessPoolExecutor(max_workers=num_workers,
+                                                                     mp_context=mp.get_context("spawn")))
+                    futures = {pool.submit(_run_shared_case, shared, job): index for index, job in enumerate(jobs)}
+                    results = [None] * len(jobs)
+                    try:
+                        for future in as_completed(futures):
+                            results[futures[future]] = future.result()
+                            bar.update()
+                    except BaseException:
+                        # Stop submitting work against this mapping before it is unlinked.
+                        pool.shutdown(wait=True, cancel_futures=True)
+                        raise
+            # Merge in the seeded sample order, independent of worker completion order.
+            for job, (case, records, curves) in zip(jobs, results):
+                for group, rows in records.items():
+                    pooled[group].extend(rows)
+                if curves:
+                    plot_case(Path(dest) / "trajectory.png", data, job[1][0], case["start_ns"], case["end_ns"], curves)
+                    report["trajectory_case"] = {key: case[key] for key in ("trial", "pattern", "seconds", "start_ns")}
+                report["cases"].append(case)
     report["summary"] = [
         {"pattern": pattern, "seconds": seconds, "method": method, "segment": name, "component": component,
          **_summarize(rows, component == "rotation")}

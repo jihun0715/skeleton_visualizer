@@ -1,4 +1,4 @@
-"""Evaluate specified NPZ paths and optionally overlay GT/predicted skeletons."""
+"""Test the pose estimator and masked-gap reconstruction on held-out recordings."""
 
 import json
 from pathlib import Path
@@ -7,28 +7,23 @@ import numpy as np
 
 from .data import WindowDataset, discover_windows
 from .config import config_parser, load_cli_config
+from .evaluation import assert_held_out, evaluate as evaluate_interpolation
+from .learning import load_evaluation_checkpoint, prepared_prediction
 from .losses import PoseTrunkLoss
 from .noise import NoiseConfig
 from .preview import MultiPreviewCollector
 from .runtime import load_checkpoint, make_loader, resolve_device, run_epoch, write_json
+from .schema import metadata
+from .storage import new_directory, protect_sources
 
 
 def build_parser():
     return config_parser("test", __doc__)
 
 
-def evaluate(args):
-    if args.visualize_max_frames < 1:
-        raise ValueError("visualize_max_frames must be positive")
-    device = resolve_device(args.device)
-    checkpoint, model = load_checkpoint(args.checkpoint)
-    paths = discover_windows(args.test_dir)
+def _evaluate_pose(args, paths, checkpoint, model, device, output):
     dataset = WindowDataset(paths, expected_schema=checkpoint["schema"],
                             window_frames=checkpoint["schema"]["window_frames"])
-    splits = checkpoint["splits"]
-    if (dataset.bag_counts.keys() & set(splits["train_bag_ids"] + splits["val_bag_ids"])
-            or dataset.subjects & set(splits["train_subject_ids"] + splits["val_subject_ids"])):
-        raise ValueError("Test recordings overlap the training or validation split")
     loader = make_loader(dataset, batch_size=args.batch_size, workers=args.num_workers,
                          shuffle=False, device=device)
     model.to(device)
@@ -37,10 +32,6 @@ def evaluate(args):
                              checkpoint["train_config"]["velocity_weight"],
                              **{key: checkpoint["train_config"][key]
                                 for key in ("pose_weight", "orientation_weight", "trunk_weight")})
-    output = args.output.expanduser().resolve()
-    if output.exists() and any(output.iterdir()):
-        raise ValueError(f"Output directory is not empty: {output}. Change output in the test config.")
-    output.mkdir(parents=True, exist_ok=True)
     (output / "test_files.txt").write_text("".join(f"{path}\n" for path in paths), encoding="utf-8")
     preview = (MultiPreviewCollector(dataset, args.visualize_max_frames, args.visualize_max_sequences)
                if (args.visualize or args.visualization_output) else None)
@@ -84,23 +75,26 @@ def evaluate(args):
                        noise_config=NoiseConfig.from_settings(vars(args)), noise_seed=args.seed)
     result.update({"checkpoint": str(args.checkpoint.resolve()), "epoch": checkpoint["epoch"],
                    "test_dirs": [str(Path(p).resolve()) for p in args.test_dir],
-                   "schema": schema, "model_config": checkpoint["model_config"]})
+                   "schema": schema, "model_config": checkpoint["model_config"], "split": args.split})
     write_json(output / "metrics.json", result)
     print(json.dumps({key: result[key] for key in ("mpjpe_mm", "lower_body_mpjpe_mm", "coordinate_rmse_mm", "windows",
                                                   "orientation_error_deg", "lower_body_orientation_error_deg", "orientation_valid_count",
                                                   "trunk_height_m_mae", "trunk_velocity_mps_mae")}, indent=2))
-    print(f"Metrics: {output / 'metrics.json'}")
     if preview:
         from .reporting import export_visualizations
         from .visualization import visualize_sequence
 
+        overlay = args.visualization_output
+        if overlay is not None and overlay.is_relative_to(args.output):
+            overlay = output / overlay.relative_to(args.output)
         manifest = export_visualizations(
-            preview, schema, output, args.visualization_output, args.up_axis,
+            preview, schema, output, overlay, args.up_axis,
             result, checkpoint.get("history", []), checkpoint["epoch"],
+            published_output=args.output,
             show_orientation=args.visualize_orientation,
             orientation_arrow_length_m=args.orientation_arrow_length_m,
         )
-        print(f"Saved diagnostics for {len(manifest['clips'])} bags: {output / 'visualizations'}")
+        print(f"Prepared diagnostics for {len(manifest['clips'])} bags")
         if args.visualize:
             # Export all bags first: the interactive viewer blocks until closed.
             first = next(iter(preview.clips.values()))
@@ -113,6 +107,49 @@ def evaluate(args):
                                title=f"{first.directory.name}: pelvis-relative, yaw-normalized pose",
                                show=True)
     return result
+
+
+def evaluate(args):
+    paths = discover_windows(args.test_dir)
+    protect_sources(args.output, [*args.test_dir, args.checkpoint])
+    device = resolve_device(args.device)
+    run_pose = "pose" in args.tasks
+    run_interpolation = "interpolation" in args.tasks
+    pose = interpolation = None
+    with new_directory(args.output, allow_empty=True) as stage:
+        if run_pose:
+            checkpoint, model = load_checkpoint(args.checkpoint)
+            splits = checkpoint["splits"]
+            prepared = prepared_prediction(checkpoint, model) if run_interpolation else None
+        else:
+            prepared, splits = load_evaluation_checkpoint(args.checkpoint)
+
+        # Check the entire selection before scoring or exporting any recording.
+        seen = set()
+        for path in paths:
+            with np.load(path, allow_pickle=False) as recording:
+                meta = metadata(recording)
+            assert_held_out(meta, splits, args.split)
+            if meta["bag_id"] in seen:
+                raise ValueError(f"Duplicate original evaluation bag: {meta['bag_id']}")
+            seen.add(meta["bag_id"])
+
+        if run_pose:
+            pose = _evaluate_pose(args, paths, checkpoint, model, device, stage)
+        if run_interpolation:
+            interpolation = evaluate_interpolation(
+                paths, args.checkpoint, stage, prepared=prepared, splits=splits,
+                durations=args.durations, patterns=args.patterns, samples=args.samples,
+                seed=args.seed, split=args.split, hermite=args.hermite, device=device,
+                batch_size=args.batch_size, num_workers=args.num_workers)
+    if run_pose:
+        print(f"Pose metrics: {args.output / 'metrics.json'}")
+    if run_interpolation:
+        print(f"{args.output / 'evaluation.json'} ({len(interpolation['cases'])} cases, "
+              f"{len(interpolation['skipped'])} skipped)")
+        if not interpolation["cases"]:
+            raise ValueError("No evaluable cases. See the saved evaluation.json for coverage.")
+    return pose if run_pose else interpolation
 
 
 def main(argv=None):

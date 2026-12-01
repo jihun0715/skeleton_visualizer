@@ -44,15 +44,15 @@ def protect_sources(destination, sources):
 
 
 @contextmanager
-def new_directory(path):
+def new_directory(path, *, allow_empty=False):
     """Build an entire result beside its destination, publish only after success."""
     path = Path(path)
-    if path.exists():
+    if path.exists() and not (allow_empty and path.is_dir() and not any(path.iterdir())):
         raise FileExistsError(f"Output already exists: {path}. Choose a new output directory.")
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent, prefix=".interpolate-") as staging:
         yield Path(staging)
-        if path.exists():
+        if path.exists() and not (allow_empty and path.is_dir() and not any(path.iterdir())):
             raise FileExistsError(f"Output appeared during processing: {path}")
         os.rename(staging, path)
 

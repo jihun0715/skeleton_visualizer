@@ -185,9 +185,15 @@ def plot_trunk_diagnostics(motion, times, directory, title):
 
 
 def export_visualizations(collector, schema, output, visualization_output, up_axis, metrics, history, epoch, *,
-                          show_orientation=True, orientation_arrow_length_m=0.06):
+                          show_orientation=True, orientation_arrow_length_m=0.06, published_output=None):
     """Save every clip/report before the caller opens a blocking GUI window."""
     output = Path(output)
+    def published(path):
+        path = Path(path)
+        if published_output is not None and path.is_relative_to(output):
+            path = published_output / path.relative_to(output)
+        return str(path)
+
     report_root = output / "visualizations"
     report_root.mkdir(parents=True, exist_ok=True)
     summary = plot_segment_errors(
@@ -206,8 +212,8 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
                                "axes": "local X/Y/Z with lengths 1.0/0.8/0.6; blue GT, orange prediction"},
         "target_transform": schema["target_transform"],
         "trunk_definition": schema.get("trunk_definition"),
-        "all_test_per_segment_error": str(summary),
-        "training_curves": str(training) if training else None,
+        "all_test_per_segment_error": published(summary),
+        "training_curves": published(training) if training else None,
         "checkpoint_epoch": epoch, "clips": [],
     }
     for number, clip in enumerate(collector.clips.values(), 1):
@@ -257,7 +263,8 @@ def export_visualizations(collector, schema, output, visualization_output, up_ax
             "number": number, "source_bag": clip.source[0], "source_fingerprint": clip.source[1],
             "group": clip.source[2], "directory": str(clip.directory),
             "frames": len(times), "duration_seconds": float(times[-1] - times[0]),
-            "first_time_ns": min(clip.frames), "last_time_ns": max(clip.frames), "files": files,
+            "first_time_ns": min(clip.frames), "last_time_ns": max(clip.frames),
+            "files": {name: published(path) for name, path in files.items()},
         })
     (report_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest

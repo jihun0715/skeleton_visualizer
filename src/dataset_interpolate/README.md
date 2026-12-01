@@ -43,9 +43,8 @@ python -m dataset_interpolate train \
   --output /output/runs/pose_trunk --device cuda
 
 # 3. val_set의 정상 모캡을 일부러 가리고 A~D의 복원 결과를 가려 둔 원본과 비교한다.
-python -m dataset_interpolate evaluate /output/continuous/val_set \
-  --checkpoint /output/runs/pose_trunk/best.pt --split validation \
-  --durations 0.1 0.5 1 2 3 --patterns foot leg mixed pelvis all \
+python -m dataset_interpolate test \
+  --test-dir /output/continuous/val_set --split validation --tasks interpolation \
   --output /output/validation_100ms --device cuda
 
 # 4. 검증에서 D를 선택한 경우, 변환된 모든 촬영을 복원해 NPZ와 새 bag을 함께 쓴다.
@@ -54,11 +53,9 @@ python -m dataset_interpolate restore /output/continuous \
   --output /output/repaired_npz --bag-output /output/repaired_bags --device cuda
 ```
 
-3단계는 패턴에서 가릴 부위만 보고 평가 구간을 고른다. `foot`이면 왼발만, `all`이면 15개 부위 각각이 조건을 만족해야 한다. 각 대상 부위에 양끝을 지지하는 원본 패킷과 구간 안에서 가릴 실측 패킷이 적어도 하나 있어야 한다. 양끝을 포함한 원본 패킷 모두의 위치와 회전이 유효하고, 인접 패킷 간격이 **100 ms 이하**여야 한다. 위치·회전 복원 오차는 가려 둔 실측 패킷의 원래 시각과 값으로 계산한다.
+기존 `/output/runs/pose_trunk/best.pt`와 연속 NPZ가 있으면 3단계부터 실행한다. 검증 결과는 `/output/validation_100ms/evaluation.json`에서 확인한다. 재평가 시에는 `--output`에 새 경로를 지정한다.
 
-방법별 복원율과 오차는 `/output/validation_100ms/evaluation.json`에 기록한다. 기존 `best.pt`로 다시 평가할 때는 3단계만 실행한다. 같은 출력 디렉터리가 이미 있으면 `--output`에 새 경로를 지정한다. 독립 시험 점수가 필요하면 선택한 조건을 고정하고 `/output/continuous/test_set`에서 `evaluate`를 `--split test`로 실행한다. 정상 윈도우에서 **모델 자체의 자세 오차**를 보려면 `python -m dataset_interpolate test --device cuda`를 사용한다.
-
-4단계에서는 `/output/continuous` 아래의 모든 `trial.npz`를 읽으므로 학습·검증 촬영도 복원 결과에 포함된다. `--bag-output`을 생략하면 연속 NPZ와 체크포인트만으로 복원 NPZ를 만든다. 반면 `evaluate`는 검증용 촬영이 학습 bag과 겹치거나 시험용 촬영이 학습·검증 bag과 겹치면 오류를 낸다. 양쪽에 피험자 ID가 있으면 ID 중복도 검사한다.
+4단계에서는 `/output/continuous` 아래의 모든 `trial.npz`를 읽으므로 학습·검증 촬영도 복원 결과에 포함된다. `--bag-output`을 생략하면 연속 NPZ와 체크포인트만으로 복원 NPZ를 만든다.
 
 ### 변환 전 확인할 항목
 
@@ -105,9 +102,49 @@ python -m dataset_interpolate restore /output/continuous \
 
 학습 시작 시 실제 채택된 train·val 윈도우 수를 출력하고, 각 epoch의 배치 진행률을 표시한다. 기본 설정은 `val_set`의 평균 위치 오차(MPJPE, mm)가 가장 낮은 epoch를 `best.pt`로 저장한다. 검증 없이 학습하려면 경로 없이 `--val`을 명시한다. 이때는 학습 pose loss로 선택한다. `last.pt`는 학습 재개용이며, 완료 후 `training.json`의 `train_windows`, `val_windows`, `windows_by_bag`에서 실제 학습량을 확인할 수 있다.
 
-### 검증과 복원 방법
+### 자세 예측과 결측 복원 평가
+
+`test`에는 `pose`와 `interpolation` 두 가지 평가가 있다. 아래 명령은 컨테이너 안에서 같은 검증셋과 같은 체크포인트(`/output/runs/pose_trunk/best.pt`)를 사용한다. 체크포인트 경로는 [기본 평가 설정](config/test.json)에서 읽는다.
+
+**1. 9개 IMU만으로 추정한 전신 자세 평가 (`pose`)**
+
+기존 `posture_estimator`처럼 모델이 1초 윈도우의 IMU만 보고 매 프레임의 자세와 몸통 움직임을 예측한다. 모캡은 채점용 정답으로 사용한다. 관절 위치 오차(MPJPE), 회전 오차, 몸통 높이·속도 오차는 `/output/validation_pose/metrics.json`에 기록한다.
+
+```bash
+python -m dataset_interpolate test --tasks pose \
+  --test-dir /output/continuous/val_set --split validation \
+  --output /output/validation_pose --device cuda
+```
+
+**2. 의도적으로 가린 신체 부위의 복원 성능 평가 (`interpolation`)**
+
+연속 촬영에서 평가할 부위의 실측 모캡이 있는 구간을 고른 뒤, 그 부위의 위치와 회전 패킷을 가린다. 실제 `restore` 명령과 같은 복원 함수로 방법 A~D를 적용하고, 가렸던 원본 패킷과 비교한다. 방법별 복원율과 오차는 `/output/validation_100ms/evaluation.json`에 기록한다.
+
+```bash
+python -m dataset_interpolate test --tasks interpolation \
+  --test-dir /output/continuous/val_set --split validation \
+  --output /output/validation_100ms --device cuda
+```
+
+**두 평가를 함께 실행**하려면 `--tasks pose interpolation`을 지정한다. 배포 설정에서는 두 평가가 모두 켜져 있으므로, 아래 명령만으로 시험셋(`test_set`)에서 둘 다 실행하고 `/output/runs/test`에 두 보고서를 저장한다.
+
+```bash
+python -m dataset_interpolate test --device cuda
+```
+
+설정을 작업 PC에서 바꿔 가며 쓰려면 `config/test.json`을 결과 디렉터리에 `test.json`으로 복사해 편집한 뒤, 컨테이너에서 `python -m dataset_interpolate test --config /output/test.json`으로 실행한다. 명령행에서 직접 지정한 항목이 JSON 값보다 우선한다.
+
+`--split validation`은 학습 bag과, `--split test`는 학습·검증 bag과 평가 입력이 겹치는지 검사한다. 양쪽에 기록된 피험자 ID도 대조한다. 기존 `evaluate` 명령도 같은 평가 설정을 사용해 보간 평가를 실행한다.
+
+보간 평가의 기본 가림 길이(`durations`)는 0.1·0.5·1·2·3초이고, 부위 조합(`patterns`)은 `foot leg mixed pelvis all`이다. 촬영·길이·패턴 조합마다 최대 한 구간을 평가한다(`samples=1`). 예를 들어 특정 길이와 부위만 두 구간씩 평가하려면 `--durations 0.5 1 --patterns foot mixed --samples 2`를 추가한다.
+
+`foot`은 왼발만, `all`은 15개 부위 각각에 양끝을 지지하는 원본 패킷과 가릴 구간 안의 실측 패킷이 필요하다. 해당 부위의 위치·회전이 유효하고 인접 원본 패킷 간격이 **100 ms 이하**인 구간만 고른다.
+
+GPU 추론은 한 프로세스에서 수행하고, 가림 구간별 복원과 오차 계산은 CPU 워커가 나누어 처리한다. 기본 워커 수는 8이며 `--num-workers`로 조절한다. 터미널에서 평가 진행률을 확인할 수 있다.
 
 평가는 원래 수신한 모캡 표본을 먼저 가리고 시간 정렬과 몸통 정답을 다시 계산한다. `evaluation.json`의 `summary`에는 결측 유형·길이·방법·부위·성분별 실제 복원율, 평균 및 95백분위 오차, 경계 오차와 보류 사유가 들어간다. `cases`에는 개별 구간의 발 최고점·시각 오차 등도 기록한다. `trajectory.png`에는 XYZ 궤적을 원관측과 겹쳐 그린다(가능하면 1초 발 결측). 전신 결측에서는 같은 방위 추정 아래 몸통 속도를 쓴 방법과 골반의 양끝 위치를 선형 보간한 방법도 비교한다.
+
+### 실제 결측 복원
 
 | 방법 | 해당 부위의 결측 내부를 채우는 값 |
 |---|---|

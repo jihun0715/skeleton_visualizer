@@ -1,6 +1,7 @@
 """Offline, overlapping-window inference for the nine-IMU pose/trunk estimator."""
 import numpy as np
 import torch
+from tqdm.auto import tqdm
 
 from .model import ModelConfig, PoseEstimator
 from .rotations import project_to_so3
@@ -37,7 +38,8 @@ def checkpoint_splits(path):
     return checkpoint["splits"]
 
 
-def _prediction_checkpoint(path):
+def load_evaluation_checkpoint(path):
+    """Load the estimator and split manifest once for the entire evaluation."""
     checkpoint = _read_checkpoint(path)
     if checkpoint.get("format") == LEGACY_FORMAT:
         # v1 stored the same FC and LSTM parameters under flat module names.
@@ -51,8 +53,15 @@ def _prediction_checkpoint(path):
             base, dot, suffix = name.partition(".")
             state[renames.get(base, base) + dot + suffix] = value
         model.load_state_dict(state)
-        return checkpoint, model
+        splits = {key: checkpoint[key] for key in
+                  ("train_bag_ids", "val_bag_ids", "train_subject_ids", "val_subject_ids")}
+        return (checkpoint, model), splits
     saved, model = decode_checkpoint(checkpoint)
+    return prepared_prediction(saved, model), saved["splits"]
+
+
+def prepared_prediction(saved, model):
+    """Prepare trial inference from an already decoded pose/trunk v2 checkpoint."""
     schema = saved["schema"]
     config = saved["train_config"]
     layout = {key: schema[key] for key in ("imu_names", "imu_topics", "segment_names", "sample_rate_hz")}
@@ -70,11 +79,13 @@ def _prediction_checkpoint(path):
                 rotation_supervised=rotation_supervised, trunk_supervised=trunk_supervised), model
 
 
-def predict_trial(data, checkpoint, *, device='cpu', batch_size=64):
+def predict_trial(data, checkpoint, *, device='cpu', batch_size=64, progress=False, prepared=None):
     """IMU-only inference at every covered timestamp, without any pose/trunk target access."""
     if type(batch_size) is not int or batch_size < 1:
         raise ValueError('batch_size must be a positive integer')
-    saved, model = _prediction_checkpoint(checkpoint)
+    if prepared is None:
+        prepared, _ = load_evaluation_checkpoint(checkpoint)
+    saved, model = prepared
     layout = contract(data)
     for key, value in saved['layout'].items():
         if layout.get(key) != value:
@@ -88,8 +99,10 @@ def predict_trial(data, checkpoint, *, device='cpu', batch_size=64):
     count = np.zeros(n, dtype=np.int64)
     model.to(device)
     model.eval()
-    with torch.inference_mode():
-        for first in range(0, len(starts), batch_size):
+    batches = range(0, len(starts), batch_size)
+    with torch.inference_mode(), tqdm(batches, desc="Predicting IMU windows", unit="batch",
+                                      disable=not progress, leave=False, dynamic_ncols=True) as bar:
+        for first in bar:
             batch = starts[first:first + batch_size]
             inputs = np.stack([x[i:i + width] for i in batch])
             out = model(torch.from_numpy(inputs).to(device))

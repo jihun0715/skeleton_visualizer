@@ -94,11 +94,12 @@ def test_foot_evaluation_with_unrelated_missing_hand_and_sparse_raw_truth(tmp_pa
     regrid_mocap(data)
     path = tmp_path / "trial.npz"
     save_trial(path, data)
-    monkeypatch.setattr(evaluation, "checkpoint_splits", lambda _: {"train_bag_ids": [], "val_bag_ids": []})
+    splits = {"train_bag_ids": [], "val_bag_ids": []}
+    monkeypatch.setattr(evaluation, "load_evaluation_checkpoint", lambda _: (None, splits))
     monkeypatch.setattr(evaluation, "predict_trial", lambda data, *a, **kw: predictions(data))
     monkeypatch.setattr(evaluation, "plot_case", lambda *a: None)
     report = evaluation.evaluate([path], None, tmp_path, durations=[.2], patterns=["foot", "all"],
-                                 samples=1, seed=1, device="cpu", batch_size=1)
+                                 samples=1, seed=1, device="cpu", batch_size=1, num_workers=0)
     assert [row["pattern"] for row in report["skipped"]] == ["all"]
     case, = report["cases"]
     assert case["pattern"] == "foot"
@@ -116,13 +117,13 @@ def test_report_counts_deferrals_and_rejects_data_seen_during_fit(tmp_path, monk
     with pytest.raises(ValueError, match="Subject"):
         evaluation.assert_held_out({"bag_id": "other", "subject_id": "x"}, splits, "validation")
     evaluation.assert_held_out({"bag_id": "validation", "subject_id": "y"}, splits, "validation")
-    monkeypatch.setattr(evaluation, "checkpoint_splits", lambda _: splits)
+    monkeypatch.setattr(evaluation, "load_evaluation_checkpoint", lambda _: (None, splits))
     pred = predictions(data)
     pred["valid"][:] = False
     pred["pose"][:] = np.nan
     monkeypatch.setattr(evaluation, "predict_trial", lambda *a, **kw: pred)
     result = evaluation.evaluate([path], None, tmp_path, durations=[.2, 1.], patterns=["foot", "all"],
-                                 samples=2, seed=7, device="cpu", batch_size=4)
+                                 samples=2, seed=7, device="cpu", batch_size=4, num_workers=0)
     assert len(result["cases"]) == 8
     scores = {(r["pattern"], r["seconds"], r["method"], r["segment"], r["component"]): r
               for r in result["summary"]}
