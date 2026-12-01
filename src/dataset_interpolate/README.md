@@ -46,7 +46,7 @@ python -m dataset_interpolate train \
 python -m dataset_interpolate evaluate /output/continuous/val_set \
   --checkpoint /output/runs/pose_trunk/best.pt --split validation \
   --durations 0.1 0.5 1 2 3 --patterns foot leg mixed pelvis all \
-  --output /output/validation --device cuda
+  --output /output/validation_100ms --device cuda
 
 # 4. 검증에서 D를 선택한 경우, 변환된 모든 촬영을 복원해 NPZ와 새 bag을 함께 쓴다.
 python -m dataset_interpolate restore /output/continuous \
@@ -56,7 +56,7 @@ python -m dataset_interpolate restore /output/continuous \
 
 3단계는 패턴에서 가릴 부위만 보고 평가 구간을 고른다. `foot`이면 왼발만, `all`이면 15개 부위 각각이 조건을 만족해야 한다. 각 대상 부위에 양끝을 지지하는 원본 패킷과 구간 안에서 가릴 실측 패킷이 적어도 하나 있어야 한다. 양끝을 포함한 원본 패킷 모두의 위치와 회전이 유효하고, 인접 패킷 간격이 **100 ms 이하**여야 한다. 위치·회전 복원 오차는 가려 둔 실측 패킷의 원래 시각과 값으로 계산한다.
 
-방법별 복원율과 오차는 `/output/validation/evaluation.json`에 기록한다. 기존 `best.pt`로 다시 평가할 때는 3단계만 실행한다. 이전 결과가 있으면 `--output /output/validation_100ms`처럼 새 경로를 지정한다. 독립 시험 점수가 필요하면 선택한 조건을 고정하고 `/output/continuous/test_set`에서 `evaluate`를 `--split test`로 실행한다. 정상 윈도우에서 **모델 자체의 자세 오차**를 보려면 `python -m dataset_interpolate test --device cuda`를 사용한다.
+방법별 복원율과 오차는 `/output/validation_100ms/evaluation.json`에 기록한다. 기존 `best.pt`로 다시 평가할 때는 3단계만 실행한다. 같은 출력 디렉터리가 이미 있으면 `--output`에 새 경로를 지정한다. 독립 시험 점수가 필요하면 선택한 조건을 고정하고 `/output/continuous/test_set`에서 `evaluate`를 `--split test`로 실행한다. 정상 윈도우에서 **모델 자체의 자세 오차**를 보려면 `python -m dataset_interpolate test --device cuda`를 사용한다.
 
 4단계에서는 `/output/continuous` 아래의 모든 `trial.npz`를 읽으므로 학습·검증 촬영도 복원 결과에 포함된다. `--bag-output`을 생략하면 연속 NPZ와 체크포인트만으로 복원 NPZ를 만든다. 반면 `evaluate`는 검증용 촬영이 학습 bag과 겹치거나 시험용 촬영이 학습·검증 bag과 겹치면 오류를 낸다. 양쪽에 피험자 ID가 있으면 ID 중복도 검사한다.
 
