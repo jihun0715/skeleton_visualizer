@@ -50,7 +50,7 @@ def predict(model, device, window, names):
         "balance": BALANCE_CLASSES[int(np.argmax(balance))],
         "balance_probabilities": dict(zip(BALANCE_CLASSES, balance)), "energy": energy,
     }
-    return poses, String(data=json.dumps(heads, allow_nan=False))
+    return poses, heads
 
 
 class PostureNode(Node):
@@ -112,9 +112,9 @@ class PostureNode(Node):
             pose, heads = self.running.result()
             if self.running_generation == self.buffer.generation:
                 self.pose_pub.publish(pose)
-                self.heads_pub.publish(heads)
+                self.heads_pub.publish(String(data=json.dumps(heads, allow_nan=False)))
                 if self.display is not None:
-                    self.display.show(pose)
+                    self.display.show(pose, heads["trunk_height_m"], heads["trunk_velocity_body_mps"])
             self.running = None
         if self.pending is not None:
             self.running_generation = self.buffer.generation

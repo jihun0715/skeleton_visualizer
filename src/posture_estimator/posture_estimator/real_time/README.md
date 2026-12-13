@@ -50,6 +50,9 @@ docker exec -it posture-estimator bash -c \
 
 프리셋에는 Fixed Frame(`posture_pelvis_yaw_normalized`)과 MarkerArray 토픽(`/posture_estimator/skeletons`)이 설정돼 있다. **주황색은 추정, 파란색은 GT**다. 양쪽 모두 분절 원점을 점으로, Pelvis–Trunk나 허벅지–정강이 같은 연결을 선으로 표시한다.
 
+- **몸통 속도**는 Trunk 원점에서 뻗는 화살표다. 화살표 길이 25 cm가 1 m/s에 해당한다. 주황색 화살표는 모델의 몸통 좌표계 속도를 예측 Trunk 방향으로 회전해 표시한다. 파란색 화살표는 연속된 mocap Trunk의 월드 위치를 시간 미분한 뒤 표시 좌표축에 맞춘 값이다. 정지하면 화살표가 사라진다.
+- **몸통 높이**는 Trunk와 바닥 사이의 수직 거리로 읽는다. 주황색 반투명 면은 예측 바닥, 파란 격자는 GT 바닥이다. 골반이 화면의 원점이므로 바닥의 z는 각각 **표시된 Trunk z − 지면 기준 Trunk 높이**다. GT 위치가 한 프레임뿐이어도 바닥은 표시하며, 유효한 이웃 프레임이 생기면 속도 화살표도 표시한다.
+
 ## 4. 터미널 3 — bag 재생
 
 새 호스트 터미널에서 실행한다. `/dataset/...` 부분을 실제 Humble 호환 bag 디렉터리로 바꾼다.
@@ -70,7 +73,7 @@ docker exec -it posture-estimator bash -c \
 | `device` | `auto`면 CUDA가 보일 때 GPU, 그 외에는 CPU를 쓴다. |
 | `timestamp_source` | 기본 `header`. 네 센서의 동기화된 `header.stamp`로 시간을 맞춘다. `receipt`는 수신 시점의 ROS 시계를 사용한다. |
 | `max_gap_seconds`, `ignore_imu_covariance` | 기본 0.1초보다 긴 공백을 건너 보간하지 않는다. covariance 처리 기본값은 데이터 변환기와 같은 `true`. `false`면 필요한 성분의 covariance 첫 값 −1을 결측으로 처리한다. |
-| `rviz_mode` | `auto`(기본)는 추정과 가능한 GT를 표시한다. `prediction_only`는 GT를 구독하지 않고 추정 점·선을 표시한다. `off`는 마커 발행을 끈다. |
+| `rviz_mode` | `auto`(기본)는 추정과 가능한 GT를 표시한다. `prediction_only`는 추정 스켈레톤·속도 화살표·바닥만 표시한다. `off`는 마커 발행을 끈다. |
 | `gt_group`, `gt_tolerance_seconds` | 기본 그룹은 자동 선택한다. 여러 사람이면 예를 들어 `/vrpn_mocap/Body1_dynamic`을 지정한다. GT 시간 허용 범위는 기본 ±0.04초다. |
 | `pose_topic`, `heads_topic`, `markers_topic` | 출력 경로. `markers_topic`을 바꿀 때는 RViz의 **Predicted and mocap skeletons → Topic**도 바꾼다. |
 
@@ -86,7 +89,7 @@ GT 비교는 `geometry_msgs/msg/PoseStamped` 분절 토픽을 사용한다. 자�
 |---|---|---|
 | `/posture_estimator/pose` | `geometry_msgs/msg/PoseArray` | 윈도우 마지막 프레임의 분절 위치(m)와 방향(xyzw). 골반 원점, 전방 +X, 좌측 +Y, 위 +Z. |
 | `/posture_estimator/heads` | `std_msgs/msg/String` (JSON) | 같은 프레임의 `trunk_height_m`(지면 기준), `trunk_velocity_body_mps` [vx, vy, vz], 윈도우 단위 `balance`·`balance_probabilities`·`energy`(0–100). `segment_names`는 pose 배열 순서, `window_start_ns`는 윈도우 시작 시각이다. `stamp_ns`로 pose의 header 시각과 대응시킨다. |
-| `/posture_estimator/skeletons` | `visualization_msgs/msg/MarkerArray` | RViz에 표시할 분절 점과 연결선. |
+| `/posture_estimator/skeletons` | `visualization_msgs/msg/MarkerArray` | 분절 점·연결선, Trunk 속도 화살표, 지면. RViz의 Namespaces에서 `prediction/velocity`, `prediction/floor`, `gt/velocity`, `gt/floor`를 각각 켜고 끌 수 있다. |
 
 토픽이나 설치 상태를 확인할 때는 호스트에서 `docker exec -it posture-estimator bash`를 실행한다. **열린 컨테이너 셸**에서는 아래 명령을 직접 쓸 수 있다.
 

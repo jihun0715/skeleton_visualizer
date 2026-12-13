@@ -45,3 +45,36 @@ class GroundTruthTests(unittest.TestCase):
         self.assertIsNone(gt.match(104))
         gt.clear()
         self.assertIsNone(gt.match(100))
+
+    def test_trunk_translation_is_visible_in_a_moving_pelvis_frame(self):
+        # The whole body moves along world +Y (display +X) and up; relative pose is constant.
+        gt = GroundTruth(NAMES, tolerance_ns=5_000_000, scale=.001, max_gap_ns=40_000_000)
+        start = 1_700_000_000_000_000_000
+        for ms in (0, 20, 50):
+            stamp = start + ms * 1_000_000
+            for name, point in [("Pelvis", (200, 2*ms, 900+ms)), ("Trunk", (200, 2*ms, 1300+ms)),
+                                ("LThigh", (100, 2*ms, 850+ms)), ("RThigh", (300, 2*ms, 850+ms))]:
+                gt.append(name, stamp, "world", point)
+            match = gt.match_frame(stamp)
+            ti = match.names.index("Trunk")
+            self.assertAlmostEqual(match.positions[ti, 2], .4)
+            self.assertAlmostEqual(match.trunk_height_m, (1300+ms)*.001)
+            if ms == 0:
+                self.assertIsNone(match.trunk_velocity)
+            else:
+                np.testing.assert_allclose(match.trunk_velocity, [2., 0., 1.], atol=1e-10)
+        # Same frame redrawn after the next mocap message: unequal-spacing central difference.
+        match = gt.match_frame(start + 20_000_000)
+        np.testing.assert_allclose(match.trunk_velocity, [2., 0., 1.], atol=1e-10)
+        self.assertAlmostEqual(match.positions[1, 2] - match.trunk_height_m, -.92)
+
+    def test_trunk_height_survives_gap_or_change_of_reference_frame(self):
+        gt = GroundTruth(NAMES, tolerance_ns=0, scale=1., max_gap_ns=50_000_000)
+        gt.append("Trunk", 60_000_000, "world", (0, 0, 1.))
+        gt.append("Trunk", 140_000_000, "other", (0, 0, 2.))
+        for name, xyz in [("Pelvis", (0, 0, 1.)), ("LThigh", (0, .1, .9)), ("RThigh", (0, -.1, .9)),
+                          ("Trunk", (0, 0, 1.3))]:
+            gt.append(name, 150_000_000, "world", xyz)
+        match = gt.match_frame(150_000_000)
+        self.assertIsNone(match.trunk_velocity)
+        self.assertEqual(match.trunk_height_m, 1.3)

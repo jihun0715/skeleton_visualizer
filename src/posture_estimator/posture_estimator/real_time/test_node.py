@@ -110,6 +110,14 @@ class NodeTests(unittest.TestCase):
         np.testing.assert_allclose(Rotation.from_quat(quats).as_matrix(), expected["orientation"][0, -1], atol=1e-5)
         np.testing.assert_allclose([report["trunk_height_m"], *report["trunk_velocity_body_mps"]],
                                    expected["trunk_motion"][0, -1], atol=1e-5)
+        arrow = markers["prediction/velocity", Marker.ARROW]
+        trunk_xyz = np.array(xyz[1])
+        rotation = expected["orientation"][0, -1, 1].numpy()
+        start, end = [[p.x, p.y, p.z] for p in arrow.points]
+        np.testing.assert_allclose(start, trunk_xyz)
+        np.testing.assert_allclose(end, trunk_xyz + .25 * (rotation @ report["trunk_velocity_body_mps"]), atol=1e-5)
+        floor = markers["prediction/floor", Marker.CUBE]
+        self.assertAlmostEqual(floor.pose.position.z + floor.scale.z / 2, trunk_xyz[2] - report["trunk_height_m"])
         np.testing.assert_allclose(list(report["balance_probabilities"].values()),
                                    expected["balance_logits"][0].softmax(-1), atol=1e-5)
         self.assertAlmostEqual(report["energy"], expected["energy"].item(), places=4)
@@ -126,4 +134,16 @@ class NodeTests(unittest.TestCase):
             pub.publish(gt)
         wait_for(lambda: any(m.ns == "gt" and m.type == Marker.LINE_LIST and len(m.points) == 6
                              for m in displays[-1].markers))
+        gt_markers = {m.ns: m for m in displays[-1].markers}
+        self.assertEqual(gt_markers["gt/velocity"].action, Marker.DELETE)
+        self.assertAlmostEqual(gt_markers["gt/floor"].pose.position.z, -.9)
+        # Keep the same displayed prediction; a late second position gives GT velocity.
+        gt = PoseStamped()
+        gt.header.frame_id = "world"
+        gt.header.stamp.sec, gt.header.stamp.nanosec = 1, 100_000_000
+        gt.pose.position.x, gt.pose.position.z = 20., 1300.
+        gt_pubs[1].publish(gt)
+        wait_for(lambda: any(m.ns == "gt/velocity" and m.action == Marker.ADD for m in displays[-1].markers))
+        arrow = next(m for m in displays[-1].markers if m.ns == "gt/velocity")
+        self.assertAlmostEqual(arrow.points[1].x - arrow.points[0].x, .25)
         self.assertEqual(len(poses), 1)
