@@ -1,0 +1,20 @@
+{
+  "checkpoint": "../runs/baseline/best.pt",
+  "device": "auto",
+  "imu_topics": {
+    "LThigh": "/ebimu/imu_1/data",
+    "RThigh": "/ebimu/imu_2/data",
+    "LShank": "/ebimu/imu_3/data",
+    "RShank": "/ebimu/imu_4/data"
+  },
+  "stride_frames": 5,
+  "timestamp_source": "header",
+  "max_gap_seconds": 0.1,
+  "ignore_imu_covariance": true,
+  "pose_topic": "/posture_estimator/pose",
+  "heads_topic": "/posture_estimator/heads",
+  "rviz_mode": "auto",
+  "markers_topic": "/posture_estimator/skeletons",
+  "gt_group": null,
+  "gt_tolerance_seconds": 0.04
+}
