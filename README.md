@@ -30,7 +30,8 @@ Posture 모델의 Docker 환경은 workspace 최상위 `Dockerfile`로 만듭니
 설정 파일 내부의 상대 경로는 해당 파일이 있는 디렉터리를 기준으로 해석합니다.
 GT/예측 GUI 비교에는 컨테이너 실행 시 `--gui`, 테스트 설정에서 `"visualize": true`를 사용합니다.
 구체적인 학습·테스트 명령과 데이터 계약은 위 posture_estimator 문서에 있습니다.
-이 패키지는 ROS 없이 실행하는 별도 Python 패키지이며 colcon 빌드에서는 제외됩니다.
+같은 이미지에서 [실시간 추론·bag 재생·RViz](src/posture_estimator/posture_estimator/real_time/README.md)도 실행합니다.
+학습·NPZ 평가는 ROS 없이 실행할 수 있으며 패키지는 colcon 빌드에서 제외됩니다.
 
 학습 데이터셋을 만들려면 `./scripts/form_dataset.sh /path/to/Soccer_Mocap`을 실행합니다.
 기본 출력은 `dataset/`의 50Hz·1초 NPZ이며, IMU 1/2/3/4와 자동 선택한 mocap 그룹을

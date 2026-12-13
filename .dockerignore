@@ -1,9 +1,12 @@
-# 학습 패키지만 빌드 컨텍스트에 포함 (데이터셋/로그/다른 ROS 패키지 제외)
+# 학습 패키지와 실시간 추론에 필요한 dataset_forming Python 소스만 포함
 **
 !Dockerfile
 !src/
 !src/posture_estimator/
 !src/posture_estimator/**
+!src/dataset_forming/
+!src/dataset_forming/dataset_forming/
+!src/dataset_forming/dataset_forming/*.py
 
 **/.DS_Store
 **/__pycache__/

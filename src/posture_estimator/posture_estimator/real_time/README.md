@@ -1,101 +1,103 @@
-# 4개 IMU 토픽으로 자세 추론하기
+# Docker에서 4개 IMU로 실시간 자세 추론
 
-`ros2 bag play`로 bag을 재생하거나 실제 센서를 연결하면 노드가 4개의 `sensor_msgs/msg/Imu`를 구독해 메모리에서 추론한다. 필요한 파일은 학습된 체크포인트와 [real_time.json](../../config/real_time.json)이다. Mocap 토픽이나 NPZ 파일 없이 동작한다.
+`posture-estimator:latest` 컨테이너 하나에서 **IMU 추론 노드 → RViz → bag 재생** 순서로 실행한다. 노드는 IMU 토픽 4개를 직접 구독한다. Mocap이 있으면 RViz에서 추정값과 겹쳐 보고, IMU만 있는 bag은 추정값만 본다.
 
-## 실행 환경 준비
+## 1. 호스트에서 이미지와 가중치 준비
 
-아래는 **Ubuntu 22.04 / ROS 2 Humble 호스트** 기준이다. 학습 Docker는 Python 3.11 conda 환경이고 ROS가 없다. 실시간 노드는 Humble의 `rclpy`를 읽을 수 있는 시스템 Python 3.10으로 실행한다. 패키지 소스를 직접 사용하므로 colcon 빌드는 필요 없다.
+Linux 학습 PC에서 Docker, NVIDIA 드라이버, NVIDIA Container Toolkit을 사용한다. RViz를 보려면 X11 또는 XWayland 데스크톱에서 터미널을 연다. ROS 2 Humble, RViz2, PyTorch는 이미지에 포함된다.
 
-PyTorch가 있는 ROS 환경이라면 다음 설치를 건너뛰어도 된다. 처음 환경을 만들 때는 다음을 실행한다.
+`soccer_ws` 루트에서 이미지를 빌드한다. 기존 학습 이미지가 있다면 이번 변경 후 한 번 다시 빌드한다.
 
 ```bash
-source /opt/ros/humble/setup.bash
-/usr/bin/python3 -m venv --system-site-packages ~/.venvs/posture-ros
-source ~/.venvs/posture-ros/bin/activate
-python -m pip install 'numpy>=1.24,<2' scipy tqdm
-python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+./scripts/posture_estimator/docker_build.sh
 ```
 
-CPU 전용 PC에서는 마지막 명령의 인덱스를 `https://download.pytorch.org/whl/cpu`로 바꾼다. ROS와 가상환경을 활성화한 터미널에서는 `python -c "import torch, rclpy, scipy; print(torch.__version__, torch.cuda.is_available())"`로 환경을 확인할 수 있다.
+| 항목 | 호스트 경로 예시 | 컨테이너 안에서 보이는 경로 |
+|---|---|---|
+| 패키지·코드 | `soccer_ws/src/posture_estimator/` | `/posture_estimator/` (기본 작업 디렉터리) |
+| 추론 설정 | `soccer_ws/src/posture_estimator/config/real_time.json` | `/posture_estimator/config/real_time.json` |
+| 기본 가중치 | `soccer_ws/src/posture_estimator/runs/baseline/best.pt` | `/posture_estimator/runs/baseline/best.pt` |
+| bag 상위 폴더 | `$HOME/Documents/soccer_proj/Soccer_Mocap/` | `/dataset/` (읽기 전용) |
 
-## Bag 재생과 추론
+[real_time.json](../../config/real_time.json)의 `checkpoint`에 사용할 가중치를 지정한다. 기본값 `../runs/baseline/best.pt` 등 상대 경로는 **JSON 파일 위치 기준**이다. bag 경로는 재생 명령에서 지정한다.
 
-**터미널 1**에서 `soccer_ws` 루트로 이동한다. `config/real_time.json`의 `checkpoint`를 현재 모델로 학습한 `best.pt` 또는 `last.pt`로 지정한다. 상대 경로의 기준은 JSON 파일이 있는 디렉터리다. 기본값은 `src/posture_estimator/runs/baseline/best.pt`를 가리킨다.
+## 2. 터미널 1 — 컨테이너와 추론 노드 시작
+
+호스트의 `soccer_ws`에서 아래 명령을 실행하고 이 터미널을 열어 둔다. `--dataset`은 실제 bag이 들어 있는 상위 폴더로 바꾼다.
 
 ```bash
-source /opt/ros/humble/setup.bash
-source ~/.venvs/posture-ros/bin/activate
-export PYTHONPATH="$PWD/src/posture_estimator:$PWD/src/dataset_forming${PYTHONPATH:+:$PYTHONPATH}"
-python -m posture_estimator.real_time.node --config src/posture_estimator/config/real_time.json
+./scripts/posture_estimator/docker.sh \
+  --dataset "$HOME/Documents/soccer_proj/Soccer_Mocap" --gui -- \
+  python -m posture_estimator.real_time.node --config config/real_time.json
 ```
 
-`Listening for ...`가 출력되면 **터미널 2**에서 bag을 재생한다. 실제 센서를 쓰는 경우에는 같은 토픽을 발행하는 드라이버를 실행한다.
+평소처럼 `docker.sh --dataset … --gui`로 **이미 컨테이너 셸에 들어온 경우**에는 그 셸에서 다음 줄만 실행한다.
 
 ```bash
-source /opt/ros/humble/setup.bash
-ros2 bag play /path/to/rosbag2_..._humble
+python -m posture_estimator.real_time.node --config config/real_time.json
 ```
 
-**터미널 3**에서 결과를 확인한다. 세 터미널은 같은 ROS 도메인을 사용한다.
+`Listening for ...`가 나오면 모델이 준비된 상태다. 나머지 터미널은 `docker exec`로 이 컨테이너에 연결한다. 아래에서 사용하는 `posture-estimator`는 기본 컨테이너 이름이다.
+
+## 3. 터미널 2 — RViz 열기
+
+새 호스트 터미널에서 실행한다.
 
 ```bash
-source /opt/ros/humble/setup.bash
+docker exec -it posture-estimator bash -c \
+  'source /opt/ros/humble/setup.bash && exec rviz2 -d /posture_estimator/posture_estimator/real_time/posture.rviz'
+```
+
+프리셋에는 Fixed Frame(`posture_pelvis_yaw_normalized`)과 MarkerArray 토픽(`/posture_estimator/skeletons`)이 설정돼 있다. **주황색은 추정, 파란색은 GT**다. 양쪽 모두 분절 원점을 점으로, Pelvis–Trunk나 허벅지–정강이 같은 연결을 선으로 표시한다.
+
+## 4. 터미널 3 — bag 재생
+
+새 호스트 터미널에서 실행한다. `/dataset/...` 부분을 실제 Humble 호환 bag 디렉터리로 바꾼다.
+
+```bash
+docker exec -it posture-estimator bash -c \
+  'source /opt/ros/humble/setup.bash && exec ros2 bag play /dataset/accel-decel/10/rosbag2_2026_10_23-10_09_36_humble'
+```
+
+50 Hz·50프레임 모델이면 네 센서의 데이터가 약 1초 쌓인 뒤 첫 자세가 나온다. bag이 끝나도 터미널 1의 노드와 RViz는 계속 실행되므로 터미널 3에서 다른 bag을 재생할 수 있다.
+
+## 설정
+
+| `real_time.json` 항목 | 의미 |
+|---|---|
+| `imu_topics` | 기본은 LThigh → `/ebimu/imu_1/data`, RThigh → `/ebimu/imu_2/data`, LShank → `/ebimu/imu_3/data`, RShank → `/ebimu/imu_4/data`. 실제 부착 위치에 맞춰 지정한다. |
+| `stride_frames` | 기본 5. 50 Hz 모델은 5프레임마다 추론해 초당 최대 10개 결과를 발행한다. 추론이 밀리면 가장 최근 대기 윈도우를 처리한다. |
+| `device` | `auto`면 CUDA가 보일 때 GPU, 그 외에는 CPU를 쓴다. |
+| `timestamp_source` | 기본 `header`. 네 센서의 동기화된 `header.stamp`로 시간을 맞춘다. `receipt`는 수신 시점의 ROS 시계를 사용한다. |
+| `max_gap_seconds`, `ignore_imu_covariance` | 기본 0.1초보다 긴 공백을 건너 보간하지 않는다. covariance 처리 기본값은 데이터 변환기와 같은 `true`. `false`면 필요한 성분의 covariance 첫 값 −1을 결측으로 처리한다. |
+| `rviz_mode` | `auto`(기본)는 추정과 가능한 GT를 표시한다. `prediction_only`는 GT를 구독하지 않고 추정 점·선을 표시한다. `off`는 마커 발행을 끈다. |
+| `gt_group`, `gt_tolerance_seconds` | 기본 그룹은 자동 선택한다. 여러 사람이면 예를 들어 `/vrpn_mocap/Body1_dynamic`을 지정한다. GT 시간 허용 범위는 기본 ±0.04초다. |
+| `pose_topic`, `heads_topic`, `markers_topic` | 출력 경로. `markers_topic`을 바꿀 때는 RViz의 **Predicted and mocap skeletons → Topic**도 바꾼다. |
+
+체크포인트에서 센서 순서, 샘플링 주파수, 윈도우 길이, 가속도 배율, 시각 오프셋, orientation 모드를 읽는다. `none`은 센서 로컬 가속도·각속도 24열을 사용한다. `no_yaw`는 quaternion을 SLERP 보간한 후 roll·pitch를 더한 32열을 사용한다. 결측으로 윈도우가 끊기거나 bag 시간이 역행하면 새 윈도우를 모은다.
+
+**header 시각이 0이거나 센서끼리 다른 시계를 쓰는 bag**은 `timestamp_source`를 `receipt`로 바꾼다. 터미널 1의 노드 명령 끝에 `--ros-args -p use_sim_time:=true`, 터미널 3의 `ros2 bag play` 명령 끝에 `--clock 200`을 붙인다. 이때 쓰는 시각은 재생 중 수신한 `/clock` 기준이라 오프라인 변환기의 bag 기록 시각과 차이가 생길 수 있다.
+
+GT 비교는 `geometry_msgs/msg/PoseStamped` 분절 토픽을 사용한다. 자동 선택은 표시 가능한 분절이 많은 그룹, 동률이면 dynamic 그룹을 우선한다. GT 위치를 체크포인트의 mocap 단위에서 m로 바꾸고 골반 원점과 양 허벅지 방향을 추정 포즈와 같은 기준에 맞춘다. 누락된 분절과 엣지는 숨긴다. 같은 시각의 골반·양 허벅지가 없으면 추정만 표시한다. GT는 네트워크 입력에 들어가지 않는다.
+
+## 출력과 확인
+
+| 컨테이너의 기본 토픽 | 타입 | 내용 |
+|---|---|---|
+| `/posture_estimator/pose` | `geometry_msgs/msg/PoseArray` | 윈도우 마지막 프레임의 분절 위치(m)와 방향(xyzw). 골반 원점, 전방 +X, 좌측 +Y, 위 +Z. |
+| `/posture_estimator/heads` | `std_msgs/msg/String` (JSON) | 같은 프레임의 `trunk_height_m`(지면 기준), `trunk_velocity_body_mps` [vx, vy, vz], 윈도우 단위 `balance`·`balance_probabilities`·`energy`(0–100). `segment_names`는 pose 배열 순서, `window_start_ns`는 윈도우 시작 시각이다. `stamp_ns`로 pose의 header 시각과 대응시킨다. |
+| `/posture_estimator/skeletons` | `visualization_msgs/msg/MarkerArray` | RViz에 표시할 분절 점과 연결선. |
+
+토픽이나 설치 상태를 확인할 때는 호스트에서 `docker exec -it posture-estimator bash`를 실행한다. **열린 컨테이너 셸**에서는 아래 명령을 직접 쓸 수 있다.
+
+```bash
+ros2 topic list
 ros2 topic hz /posture_estimator/pose
-# Ctrl+C 후 현재 프레임의 trunk, balance, energy 확인
+# Ctrl+C 후
 ros2 topic echo /posture_estimator/heads --once
 ```
 
-## RViz에서 추정과 GT 비교
-
-`soccer_ws` 루트에서 RViz를 열면 **주황색 추정 스켈레톤**, mocap이 있는 경우 **파란색 GT 스켈레톤**이 함께 표시된다. 점은 분절 원점이고 선은 Pelvis–Trunk, 허벅지–정강이 등 분절 사이의 연결이다.
-
-```bash
-source /opt/ros/humble/setup.bash
-rviz2 -d src/posture_estimator/posture_estimator/real_time/posture.rviz
-```
-
-| `real_time.json`의 `rviz_mode` | 동작 |
-|---|---|
-| `"auto"` (기본) | 추정값을 즉시 그리고, 같은 시각의 mocap이 있으면 겹쳐 그린다. IMU만 있는 bag도 그대로 사용할 수 있다. |
-| `"prediction_only"` | 추정 점·엣지만 표시한다. Mocap을 구독하지 않는다. |
-| `"off"` | pose·heads 토픽만 발행한다. |
-
-GT는 비교 표시 전용이다. 네트워크 실행에는 IMU 4개만 사용한다. 노드는 ROS 그래프에서 `geometry_msgs/msg/PoseStamped`인 `Body0/Body1_static/dynamic` 계열의 분절 토픽을 찾아 한 그룹을 선택한다. 표시할 분절 수가 많은 그룹을 우선하고 동률이면 dynamic을 우선한다. 여러 사람이 있을 때는 `"gt_group": "/vrpn_mocap/Body1_dynamic"`처럼 착용자에 맞는 그룹을 지정한다.
-
-GT 위치는 체크포인트의 mocap 단위에서 m로 바꾸고, 해당 프레임의 골반과 양 허벅지로 학습 때와 같은 원점·방향에 맞춘다. 마지막 추정 프레임 시각에서 `gt_tolerance_seconds`(기본 ±0.04초) 안에 있는 분절만 사용한다. 빠진 분절과 그에 연결된 선은 숨긴다. 골반·양 허벅지 중 하나라도 유효하지 않으면 해당 프레임은 추정만 표시한다. 뒤늦게 도착한 GT도 현재 표시 중인 프레임 시각에 맞으면 추가된다.
-
-RViz 설정의 Fixed Frame은 `posture_pelvis_yaw_normalized`, MarkerArray 토픽은 `/posture_estimator/skeletons`다. `markers_topic`을 바꿨다면 RViz의 **Predicted and mocap skeletons → Topic**도 같이 바꾼다.
-
-## 입력과 추론 주기
-
-| 설정 | 기본값과 의미 |
-|---|---|
-| `imu_topics` | LThigh → `/ebimu/imu_1/data`, RThigh → `imu_2`, LShank → `imu_3`, RShank → `imu_4`. 각 키에 실제 부착 위치의 토픽을 지정한다. 입력 열 순서는 체크포인트를 따른다. |
-| `stride_frames` | 기본 5. 50 Hz 학습 모델이면 5프레임마다 한 번, 초당 최대 10개의 추론 윈도우를 만든다. 1이면 프레임마다 추론한다. |
-| `timestamp_source` | 기본 `header`. 센서 간에 동기화된 `header.stamp`를 사용한다. `receipt`는 콜백 수신 시점의 ROS 시계를 사용한다. |
-| `max_gap_seconds` | 기본 0.1초. 더 긴 센서 공백을 건너 보간하지 않는다. |
-| `ignore_imu_covariance` | 기본 `true`로 기존 데이터 변환기의 기본값과 같다. `false`이면 필요한 성분의 covariance 첫 값이 −1인 샘플을 결측으로 처리한다. |
-| `device` | `auto`는 CUDA가 보이면 GPU, 그 밖에는 CPU를 선택한다. |
-| `pose_topic`, `heads_topic` | 아래 두 출력의 발행 경로를 지정한다. |
-
-**시간 기준.** bag의 원래 기록 시각(`recorded`)은 표준 IMU 메시지에 포함되지 않는다. header가 0이거나 센서끼리 시계를 공유하지 않는 bag은 `timestamp_source`를 `receipt`로 바꾸고, 터미널 1의 노드 명령 뒤에 `--ros-args -p use_sim_time:=true`를 붙인 뒤 터미널 2에서 `ros2 bag play /path/to/bag --clock 200`으로 재생한다. 이 모드의 시각은 재생 중 받은 `/clock`의 근사값이다. 오프라인 변환기가 쓰는 bag 기록 시각 또는 mocap까지 포함한 정렬 시작점과 차이가 있으면 입력 윈도우 경계도 달라질 수 있다.
-
-**윈도우.** 체크포인트에서 샘플링 주파수, 프레임 수, 가속도 배율, IMU 시각 오프셋과 orientation 모드를 읽는다. 가속도·각속도는 센서 로컬 성분을 선형 보간한다. `none`은 orientation 메시지 필드를 읽지 않고 24열을 구성한다. `no_yaw`는 quaternion을 SLERP 보간한 뒤 roll·pitch만 사용해 32열을 구성한다. 50 Hz, 50프레임 모델이라면 약 1초가 지나야 첫 결과가 나온다. 결측으로 윈도우가 끊기거나 bag 시간이 역행하면 연속 프레임을 다시 모은다.
-
-**지연.** BiLSTM에 지금까지 모인 윈도우 전체를 넣고 마지막 프레임의 pose·trunk를 발행한다. Balance·energy는 같은 윈도우 전체의 추정치다. 추론보다 입력이 빠를 때는 실행 중인 추론을 마친 뒤 가장 최근의 대기 윈도우를 처리한다. 따라서 실제 출력 주파수는 장비와 bag 재생 속도에 따라 달라진다.
-
-## 출력 토픽
-
-| 기본 토픽 | 타입 | 데이터 |
-|---|---|---|
-| `/posture_estimator/pose` | `geometry_msgs/msg/PoseArray` | 마지막 프레임의 분절별 위치(m)와 방향(quaternion xyzw). `header.stamp`는 정렬된 마지막 프레임 시각. |
-| `/posture_estimator/heads` | `std_msgs/msg/String` (JSON) | 같은 시각의 `stamp_ns`, 윈도우 첫 시각 `window_start_ns`, pose 배열 순서 `segment_names`, 몸통 높이 `trunk_height_m`, 몸통 좌표계 속도 `trunk_velocity_body_mps` [vx, vy, vz], `balance`, 세 클래스별 `balance_probabilities`, `energy` (0~100). |
-
-Pose의 `frame_id`는 `posture_pelvis_yaw_normalized`다. 학습 표적과 같이 골반을 원점에 놓고 신체 진행 방향을 +X, 왼쪽을 +Y, 위쪽을 +Z로 둔다. Trunk 높이는 지면 기준(m)이다. Pose와 heads를 함께 저장하거나 분석할 때는 `header.stamp`와 `stamp_ns`를 맞춘다.
-
-## 검증
-
-터미널 1과 같은 `PYTHONPATH`에서 다음 명령을 실행한다. 입력 윈도우를 오프라인 변환기와 비교하고 GT의 시간·좌표 정렬과 분절 누락을 검사한다. ROS 통합 테스트는 소형 체크포인트를 읽고 IMU 메시지를 발행한 뒤 pose·heads를 직접 추론한 값과 대조한다. 이후 GT를 발행해 스켈레톤 엣지가 추가되는지도 확인한다.
+소형 체크포인트와 합성 메시지로 입력 정렬, 추론 토픽, GT 엣지 표시를 검사하려면 같은 셸에서 실행한다.
 
 ```bash
 python -m unittest posture_estimator.real_time.test_stream posture_estimator.real_time.test_ground_truth posture_estimator.real_time.test_node -v

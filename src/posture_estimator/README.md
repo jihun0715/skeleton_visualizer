@@ -40,7 +40,7 @@ Pitch ±90°의 Euler 특이점에서는 roll=0으로 정하고 결합된 회전
 ## Docker에서 시작
 
 Linux x86_64 NVIDIA GPU 환경을 대상으로 합니다. CUDA 12.8.1 + Ubuntu 22.04 +
-Miniconda/Python 3.11 + PyTorch 2.9.1 cu128을 사용합니다. RTX 4060을 포함한 Ada와
+Python 3.10 + PyTorch 2.9.1 cu128 + ROS 2 Humble을 사용합니다. RTX 4060을 포함한 Ada와
 Ampere를 대상으로 구성했습니다. 호스트에 Docker, 해당 CUDA 런타임을 지원하는 NVIDIA
 드라이버 및 NVIDIA Container Toolkit이 있어야 합니다. 컨테이너가 호스트 드라이버를
 설치하거나 변경하지는 않습니다.
@@ -51,8 +51,7 @@ cd /path/to/soccer_ws
 ./scripts/posture_estimator/docker.sh --dataset /absolute/path/to/dataset
 ```
 
-예시 Dockerfile의 CUDA → apt → Miniconda → Python 환경 → PyTorch → 의존성 설치
-순서를 유지했습니다. 차선 검출 프로젝트 클론, DALI, OpenCV 소스 빌드는 제거했습니다.
+같은 컨테이너에서 [bag 재생·실시간 추론·RViz 비교](posture_estimator/real_time/README.md)도 실행할 수 있습니다.
 
 | 호스트 | 컨테이너 |
 |---|---|
@@ -622,7 +621,7 @@ Mocap orientation과 trunk의 무효 GT는 각각 loss와 지표에서 제외합
 
 ## 설치와 검증
 
-Docker 없이 Python 3.11 이상 환경에서도 실행할 수 있습니다. GPU를 사용한다면 먼저
+Docker 없이 Python 3.10 이상 환경에서도 실행할 수 있습니다. GPU를 사용한다면 먼저
 환경에 맞는 PyTorch wheel을 설치하고 다음을 실행하세요.
 
 ```bash

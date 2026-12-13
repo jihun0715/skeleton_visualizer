@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "posture-estimator"
 version = "0.1.0"
 description = "Four-IMU sequence regression of mocap segment positions and orientations"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "torch>=2.6,<3",
     "numpy>=1.24,<3",

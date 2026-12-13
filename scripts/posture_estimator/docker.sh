@@ -23,7 +23,7 @@ An interactive bash shell starts if COMMAND is omitted.
   --name NAME     Container name (default: posture-estimator)
   --gpu ID        One GPU index/UUID, or 'all' (default: 0)
   --cpu           Run without NVIDIA GPU passthrough
-  --gui           Enable Linux X11 windows for pose visualization
+  --gui           Enable Linux X11 windows for RViz and pose visualization
   -h, --help      Show this help
 
 Examples:
@@ -94,6 +94,10 @@ if (( GUI )); then
     [[ -d /tmp/.X11-unix ]] || { echo "--gui requires the Linux X11 socket directory /tmp/.X11-unix." >&2; exit 1; }
     # FamilyLocal Xauthority entries include the host name.
     ARGS+=(--hostname "$(hostname)" --env "DISPLAY=$DISPLAY" --env MPLBACKEND=TkAgg)
+    ARGS+=(--env QT_X11_NO_MITSHM=1)
+    if (( ! CPU )); then
+        ARGS+=(--env NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display)
+    fi
     ARGS+=(--mount type=bind,src=/tmp/.X11-unix,dst=/tmp/.X11-unix,readonly)
     XAUTH_FILE="${XAUTHORITY:-${HOME}/.Xauthority}"
     if [[ -r "$XAUTH_FILE" ]]; then
