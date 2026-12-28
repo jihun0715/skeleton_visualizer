@@ -124,4 +124,5 @@ def predict_trial(data, checkpoint, *, device='cpu', batch_size=64, progress=Fal
         totals['rotation'][covered] = project_to_so3(totals['rotation'][covered])
     totals['rotation'][:, ~np.asarray(saved['rotation_supervised'])] = np.nan
     totals['trunk'][:, ~np.asarray(saved['trunk_supervised'])] = np.nan
-    return {**{k: v.astype(np.float32) for k, v in totals.items()}, 'valid': covered, 'window_count': count}
+    return {**{k: v.astype(np.float32) for k, v in totals.items()},
+            'imu_valid': good, 'valid': covered, 'window_count': count}

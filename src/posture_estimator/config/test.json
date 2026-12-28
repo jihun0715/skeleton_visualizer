@@ -1,11 +1,11 @@
 {
-  "checkpoint": "../runs/baseline/best.pt",
+  "checkpoint": "../runs/multiheadV4/train/best.pt",
   "test_dir": [
-    "/dataset/Soccer_Mocap/test_trial"
+    "/dataset/Soccer_Mocap/test_set"
   ],
-  "output": "../runs/test_trial",
+  "output": "../runs/multiheadV4/test",
   "batch_size": 64,
-  "num_workers": 4,
+  "num_workers": 16,
   "device": "auto",
   "rotation_randomize": false,
   "rotation_max_degrees": 20.0,
@@ -16,11 +16,11 @@
   "imu_rot_noise_std_degrees": 0.1,
   "seed": 42,
   "save_predictions": false,
-  "visualize": true,
+  "visualize": false,
   "visualize_orientation": true,
-  "orientation_arrow_length_m": 0.06,
-  "visualization_output": "../runs/test_trial/overlay.mp4",
-  "visualize_max_frames": 500,
-  "visualize_max_sequences": 5,
+  "orientation_arrow_length_m": 0.1,
+  "visualization_output": "../runs/multiheadV4/test/overlay.mp4",
+  "visualize_max_frames": 1000,
+  "visualize_max_sequences": 20,
   "up_axis": "z"
 }

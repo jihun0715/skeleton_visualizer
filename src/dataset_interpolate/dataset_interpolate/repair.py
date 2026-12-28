@@ -7,6 +7,25 @@ from .repair_geometry import inverse, mat_to_quat, multiply, sample, slerp, unit
 from .schema import FILLED, MISSING, OBSERVED, SEGMENTS
 
 
+def _prediction_coverage(data, predictions):
+    # Use the same 100 ms alignment and selected channels as model input. The
+    # conversion-time masks in existing trials use a stricter cadence threshold.
+    if 'imu_valid' in predictions:
+        covered = np.asarray(predictions['imu_valid'], dtype=bool)
+        if covered.shape != data['time_ns'].shape:
+            raise ValueError('prediction imu_valid mask must have shape [T]')
+    else:
+        # External predictions may only have the trial's original IMU masks.
+        covered = data['acc_valid'].all(1) & data['gyro_valid'].all(1)
+    if 'valid' in predictions:
+        valid = np.asarray(predictions['valid'], dtype=bool)
+        if valid.shape != covered.shape:
+            raise ValueError('prediction valid mask must have shape [T]')
+        # Shared evaluation arrays are read-only. A valid frame still needs a window.
+        covered = covered & valid
+    return covered
+
+
 def validate_policy(policy, segment_names=None):
     """Validate ordered rules. Missing selectors mean all; (min_seconds, max_seconds]."""
     if policy is None:
@@ -316,11 +335,7 @@ def repair_trial(data, predictions=None, *, method='D', max_gap_seconds=3., herm
     if needs_predictions(method, policy):
         if predictions is None:
             raise ValueError('selected repair methods require IMU predictions')
-        covered = data['acc_valid'].all(1) & data['gyro_valid'].all(1)
-        if 'valid' in predictions:
-            if np.asarray(predictions['valid']).shape != covered.shape:
-                raise ValueError('prediction valid mask must have shape [T]')
-            covered &= np.asarray(predictions['valid'], dtype=bool)
+        covered = _prediction_coverage(data, predictions)
         model_times, world_pos, world_rot = _world_at_anchors(
             data, predictions, covered, max_gap_seconds, max_heading_change_deg, use_trunk)
         result['relative_pose'] = np.where(covered[:,None,None], predictions['pose'], np.nan)

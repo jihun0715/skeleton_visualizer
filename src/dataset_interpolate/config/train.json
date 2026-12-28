@@ -10,7 +10,7 @@
   "batch_size": 64,
   "num_workers": 4,
   "device": "auto",
-  "imu_orientation": "none",
+  "imu_orientation": "no_yaw",
   "learning_rate": 0.0003,
   "weight_decay": 0.0,
   "embedding_size": 512,

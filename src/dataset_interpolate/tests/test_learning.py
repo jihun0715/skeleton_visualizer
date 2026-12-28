@@ -48,7 +48,7 @@ def train_on(training, validation, directory, **options):
     return train_estimator(settings)
 
 
-def test_model_grid_bridges_at_most_100ms_without_changing_repair_masks():
+def test_model_grid_bridges_at_most_100ms_without_changing_source_masks():
     data = trial()
     rows = [0, 5, 10]
     times = data['time_ns'][rows].copy()
@@ -72,6 +72,46 @@ def test_model_grid_bridges_at_most_100ms_without_changing_repair_masks():
     np.testing.assert_array_equal(targets['trunk_ok'].all(axis=1), expected)
     assert (data['pos_source'][1:5] == MISSING).all()
     assert not data['acc_valid'][1:5].any()
+
+
+@pytest.mark.parametrize("extra_ns", [0, 1])
+def test_repair_uses_inference_alignment_for_existing_trials(extra_ns):
+    from dataset_interpolate.alignment import regrid_mocap
+    from dataset_interpolate.model import ModelConfig, PoseEstimator
+    from dataset_interpolate.repair import repair_trial
+    from dataset_interpolate.schema import FILLED
+    from dataset_interpolate.windows import contract
+
+    data = trial(n=110)
+    grid = data['time_ns']
+    # One IMU skips four packets at 50 Hz. The original conversion marked them missing.
+    for j in range(9):
+        rows = np.arange(len(grid))
+        if j == 8:
+            rows = np.delete(rows, np.s_[51:55])
+        data[f'raw_imu_time_{j}'] = grid[rows]
+        for raw, key in [('acc', 'acc_sensor'), ('gyro', 'gyro'), ('quat', 'imu_quat')]:
+            data[f'raw_imu_{raw}_{j}'] = data[key][rows, j]
+    data['raw_imu_time_8'][51] += extra_ns
+    data['acc_valid'][51:55, 8] = data['gyro_valid'][51:55, 8] = False
+    for j in range(len(SEGMENTS)):
+        data[f'raw_time_{j}'] = grid
+        data[f'raw_pos_{j}'] = data['mocap_pos'][:, j].copy()
+        data[f'raw_quat_{j}'] = data['mocap_quat'][:, j].copy()
+    foot = SEGMENTS.index('LFoot')
+    data[f'raw_pos_{foot}'][31:80] = np.nan
+    regrid_mocap(data)
+
+    saved = dict(layout=contract(data), mode='no_yaw', window_frames=50,
+                 rotation_supervised=[True] * len(SEGMENTS), trunk_supervised=[True] * 4)
+    model = PoseEstimator(ModelConfig(input_dim=72, embedding_size=4, hidden_size=4, num_layers=1))
+    pred = predict_trial(data, None, prepared=(saved, model))
+    pred['imu_valid'].setflags(write=False)  # Parallel evaluation shares read-only arrays.
+    for method in 'BCD':
+        result, events = repair_trial(data, pred, method=method)
+        assert events[0]['reason'] == ('imu_or_model_coverage' if extra_ns else None)
+        assert result['filled_pos_source'][52, foot] == (MISSING if extra_ns else FILLED)
+    assert not data['acc_valid'][51:55, 8].any()
 
 
 def test_features_use_only_selected_channels_and_mounts():
@@ -142,7 +182,7 @@ def test_training_and_target_free_inference(tmp_path):
     source, val, checkpoint = tmp_path/'train.npz', tmp_path/'val.npz', tmp_path/'run'/'best.pt'
     save_trial(source, data)
     save_trial(val, trial('two', rate=4.))
-    args = dict(epochs=1, batch_size=4, hidden_size=6, embedding_size=5,
+    args = dict(epochs=1, batch_size=4, hidden_size=6, embedding_size=5, imu_orientation='none',
                 num_layers=1, imu_lin_noise_std_mps2=.01, rotation_max_degrees=5.)
     stats = train_on([source], [val], checkpoint.parent, **args)
     # Only starts 0 and 1 overlap the missing position. Other target masks affect the loss.

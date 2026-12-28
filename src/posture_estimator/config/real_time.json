@@ -1,5 +1,5 @@
 {
-  "checkpoint": "../runs/baseline/best.pt",
+  "checkpoint": "../runs/V4_noyaw/lr3e-4_wd3e-4_vw3e-3_ow1e-2_bw1e-2_ew1e-2_do0.1_h256_e256/train/best.pt",
   "device": "auto",
   "imu_topics": {
     "LThigh": "/ebimu/imu_1/data",
